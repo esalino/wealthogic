@@ -8,16 +8,13 @@ definitions:
         type: string
       balance:
         type: number
-      cash_balance:
+      cash_holding_id:
         description: |-
-          CashBalance is the account's uninvested cash (core money market and
-          pending activity), as the broker last reported it. Positions are derived
-          from tax lots, but cash never forms a lot, so it can only come from an
-          import. CashBalanceAsOf is the date the broker's figure describes; nil
-          means no import has reported cash, and an account with neither cash nor
-          lots keeps a hand-entered Balance (see portfolio.RecalcAccountBalance).
-        type: number
-      cash_balance_as_of:
+          CashHoldingID is the holding the account's cash sits in: its core sweep
+          fund (a Fidelity core money market) once a positions import has named
+          it, or the generic Cash holding until then. Cash is a position like any
+          other, valued by its balance history (see HoldingBalance); this only says
+          which holding an import's cash figure belongs to.
         type: string
       created_at:
         type: string
@@ -37,6 +34,19 @@ definitions:
         type: array
       updated_at:
         type: string
+    type: object
+  AccountPositionCheck:
+    properties:
+      account_id:
+        type: string
+      account_name:
+        type: string
+      as_of:
+        type: string
+      issues:
+        items:
+          $ref: '#/definitions/PositionIssue'
+        type: array
     type: object
   AddFillRequest:
     properties:
@@ -355,6 +365,15 @@ definitions:
       total:
         type: number
     type: object
+  ExcludedAccount:
+    properties:
+      balance:
+        type: number
+      id:
+        type: string
+      name:
+        type: string
+    type: object
   Holding:
     properties:
       asset_type:
@@ -595,6 +614,43 @@ definitions:
         type: integer
       total:
         type: integer
+    type: object
+  PositionIssue:
+    properties:
+      asset_type:
+        type: string
+      broker_quantity:
+        type: number
+      holding_id:
+        type: string
+      ledger_quantity:
+        type: number
+      symbol:
+        type: string
+    type: object
+  PriceCoverage:
+    properties:
+      asset_type:
+        type: string
+      days:
+        type: integer
+      first_date:
+        type: string
+      last_date:
+        type: string
+      symbol:
+        type: string
+    type: object
+  PriceGap:
+    properties:
+      asset_type:
+        type: string
+      from:
+        type: string
+      symbol:
+        type: string
+      to:
+        type: string
     type: object
   PriceRefreshResult:
     properties:
@@ -1461,6 +1517,13 @@ definitions:
         type: integer
       duplicates:
         type: integer
+      issues:
+        description: |-
+          Issues are positions the file lists differently from the lot ledger -
+          set by a positions import of a single account.
+        items:
+          $ref: '#/definitions/PositionIssue'
+        type: array
       skipped:
         type: integer
       updated:
@@ -1524,6 +1587,42 @@ definitions:
         type: string
       updated_at:
         type: string
+    type: object
+  ValueHistory:
+    properties:
+      excluded_accounts:
+        items:
+          $ref: '#/definitions/ExcludedAccount'
+        type: array
+      interval:
+        type: string
+      missing_prices:
+        items:
+          $ref: '#/definitions/PriceGap'
+        type: array
+      points:
+        items:
+          $ref: '#/definitions/ValuePoint'
+        type: array
+    type: object
+  ValuePoint:
+    properties:
+      cash:
+        description: |-
+          Cash is the part held as balances rather than shares - cash, money
+          market sweeps, savings (see Holding.ValuedByBalance).
+        type: number
+      date:
+        type: string
+      estimated:
+        description: |-
+          Estimated is true when some position held on this date had no price
+          near it and was valued at an older one instead.
+        type: boolean
+      positions:
+        type: number
+      value:
+        type: number
     type: object
   marketdata.BackfillResult:
     properties:
@@ -1653,6 +1752,84 @@ paths:
       summary: The most recent run of each maintenance utility
       tags:
       - admin
+  /asset-prices/{symbol}:
+    delete:
+      parameters:
+      - description: Symbol
+        in: path
+        name: symbol
+        required: true
+        type: string
+      responses:
+        "204":
+          description: No Content
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Delete all price history for a symbol
+      tags:
+      - asset-prices
+  /asset-prices/coverage:
+    get:
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/PriceCoverage'
+            type: array
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: List the symbols with price history and the dates each covers
+      tags:
+      - asset-prices
+  /asset-prices/upload:
+    post:
+      consumes:
+      - multipart/form-data
+      description: CSV (or tab-separated) with a header row. Date and Close are required;
+        Open, High, Low, Adj Close and Volume are read when present. Close should
+        be split-adjusted. Dates already on file are overwritten.
+      parameters:
+      - description: Price history file
+        in: formData
+        name: file
+        required: true
+        type: file
+      - description: Symbol the prices are for
+        in: formData
+        name: symbol
+        required: true
+        type: string
+      - description: Asset type (default Stock)
+        in: formData
+        name: asset_type
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/UploadResult'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Upload a daily price history for one symbol
+      tags:
+      - asset-prices
   /distributions:
     get:
       parameters:
@@ -2013,6 +2190,61 @@ paths:
       summary: Re-quote every open stock holding's last price
       tags:
       - holdings
+  /performance/value-history:
+    get:
+      description: One point per period end from the earliest activity on file, with
+        today as the last point. Past dates are valued from cash history, lots and
+        uploaded prices; points that fell back to an older price are marked estimated.
+      parameters:
+      - description: monthly (default) or yearly
+        in: query
+        name: interval
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/ValueHistory'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Portfolio value at the end of each month or year
+      tags:
+      - performance
+  /reconciliation/positions:
+    get:
+      description: One entry per account that has had a positions import, checked
+        as of that file's date. Issues are positions where the broker's quantity and
+        the ledger's differ. Computed on request, so fixing the ledger clears them.
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            items:
+              $ref: '#/definitions/AccountPositionCheck'
+            type: array
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Compare each account's latest positions import against the lot ledger
+      tags:
+      - reconciliation
   /splits:
     get:
       parameters:

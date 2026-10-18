@@ -234,10 +234,11 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 	result := &Result{}
 	var rows []parsedRow
 	var minDate, maxDate time.Time
-	// The account's cash after the newest row in the file. Fidelity lists rows
-	// newest-first, so within a day the first row seen is the latest.
-	var cash *float64
-	var cashDate time.Time
+	// Each day's closing cash, for the account's cash holding. Fidelity lists
+	// rows newest-first, so the first balance seen for a date is that day's
+	// last. Its "Cash Balance" is the core money market net of pending
+	// activity - the account's cash, whatever fund it sweeps into.
+	dailyCash := map[time.Time]float64{}
 	// A positions export parses as transactions without error, so require this
 	// file's own header before trusting a single row of it. The header is also
 	// what says where each column is.
@@ -291,8 +292,10 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 		}
 		// A row still processing carries no balance; the next one that does
 		// is the latest settled figure.
-		if bal := parseDollarPtr(field(record, cols.cashBalance)); bal != nil && (cash == nil || date.After(cashDate)) {
-			cash, cashDate = bal, date
+		if bal := parseDollarPtr(field(record, cols.cashBalance)); bal != nil {
+			if _, seen := dailyCash[date]; !seen {
+				dailyCash[date] = *bal
+			}
 		}
 
 		symbol := strings.TrimSuffix(field(record, cols.symbol), "**")
@@ -510,8 +513,9 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 			}
 
 			if isClose {
-				// If we have no holding for the symbol (its opens predate this
-				// file), record the trade without depleting.
+				// If we have no holding for the symbol yet (its opens are in a
+				// file not imported yet), record the trade unlinked; the import
+				// that brings the holding links it then.
 				err := tx.Where("symbol = ?", txn.Symbol).First(&holding).Error
 				switch {
 				case errors.Is(err, gorm.ErrRecordNotFound):
@@ -529,26 +533,11 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 			}
 			result.Created++
 
-			// Open the lot now that the transaction it points at exists.
-			if isOpen {
-				if err := portfolio.OpenLot(tx, txn); err != nil {
-					return fmt.Errorf("failed to open lot for %s: %w", txn.Symbol, err)
-				}
-			}
-
-			// Deplete lots now that the transaction exists (realized events link
-			// to it). Imports are lenient: an unfillable close realizes only
-			// what it could match.
-			if isClose {
-				realized, _, err := portfolio.DepleteLots(tx, txn, account.DefaultCostBasis, applier)
-				if err != nil {
-					return fmt.Errorf("failed to deplete lots for %s: %w", txn.Symbol, err)
-				}
-				txn.RealizedGains = realized
-				if err := tx.Model(txn).Update("realized_gains", realized).Error; err != nil {
-					return fmt.Errorf("failed to set realized gains for %s: %w", txn.Symbol, err)
-				}
-			}
+			// Lots aren't opened or depleted here, row by row: the holding is
+			// rebuilt once the whole file is in (below), which is what lets a
+			// day's rows be replayed in an order that works rather than the
+			// order the file lists them, and an older file be uploaded after a
+			// newer one.
 
 			// Record the raw import row, keyed to the upload and the
 			// transaction it produced.
@@ -564,7 +553,6 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 				Commission:       txn.Commission,
 				Fees:             txn.Fees,
 				SettlementDate:   txn.SettlementDate,
-				RealizedGains:    txn.RealizedGains,
 				TransactionID:    &txn.ID,
 				UploadID:         upload.ID,
 			}
@@ -573,22 +561,35 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 			}
 		}
 
-		// Recompute each holding that got new lots so its quantity, cost basis,
-		// and value reflect the imported buys.
+		// Replay each holding the file traded, which opens and depletes its
+		// lots and recomputes its aggregates. Lenient: a close that can't be
+		// filled realizes only what it could match.
 		for holdingID := range affected {
-			var holding models.Holding
-			if err := tx.First(&holding, "id = ?", holdingID).Error; err != nil {
-				return fmt.Errorf("failed to load holding %s for recompute: %w", holdingID, err)
+			// A close imported before its holding existed - a newer file
+			// uploaded ahead of the one with the buys - was recorded unlinked.
+			// Now that the holding is here, it joins the replay.
+			if err := tx.Exec(`
+				UPDATE transactions t SET holding_id = h.id
+				FROM holdings h
+				WHERE h.id = ? AND t.holding_id IS NULL AND t.symbol = h.symbol
+				  AND t.effect <> '' AND t.deleted_at IS NULL`, holdingID).Error; err != nil {
+				return fmt.Errorf("failed to link earlier trades to holding %s: %w", holdingID, err)
 			}
-			if err := portfolio.RecalcHolding(tx, &holding); err != nil {
-				return fmt.Errorf("failed to recompute holding %s: %w", holding.Symbol, err)
+			if err := portfolio.RebuildHolding(tx, holdingID, false); err != nil {
+				return fmt.Errorf("failed to rebuild holding %s: %w", holdingID, err)
 			}
 		}
+		// The import record keeps the gains its trades realized, which are only
+		// known once the replay has run.
+		if err := tx.Exec(`
+			UPDATE upload_transactions ut SET realized_gains = t.realized_gains
+			FROM transactions t
+			WHERE ut.transaction_id = t.id AND ut.upload_id = ?`, upload.ID).Error; err != nil {
+			return fmt.Errorf("failed to record realized gains: %w", err)
+		}
 
-		if cash != nil {
-			if err := portfolio.SetAccountCash(tx, opts.AccountID, *cash, cashDate); err != nil {
-				return fmt.Errorf("failed to record cash balance: %w", err)
-			}
+		if err := portfolio.RecordCashHistory(tx, opts.AccountID, dailyCash); err != nil {
+			return fmt.Errorf("failed to record cash history: %w", err)
 		}
 		if err := portfolio.RecalcAccountBalance(tx, opts.AccountID); err != nil {
 			return fmt.Errorf("failed to recompute account balance: %w", err)

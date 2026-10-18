@@ -12,7 +12,9 @@ import {
   type PriceRefreshResult,
   type QuotedSymbol,
 } from '../api/admin'
-import { formatDateTime, formatRelative } from '../lib/datetime'
+import { getPositionChecks } from '../api/reconciliation'
+import PositionIssues from '../components/PositionIssues'
+import { formatDate, formatDateTime, formatRelative } from '../lib/datetime'
 
 const fmtCurrency = (n: number) => (n ?? 0).toLocaleString('en-US', { style: 'currency', currency: 'USD' })
 
@@ -218,6 +220,60 @@ function QuoteLog({ result }: { result: PriceRefreshResult }) {
   )
 }
 
+// Each account's latest positions import against the lot ledger. Computed on
+// every load, so there's nothing to run and nothing to dismiss: an issue goes
+// away when the ledger is fixed.
+function PositionChecksCard() {
+  const { data: checks, isLoading, isError } = useQuery({ queryKey: ['position-checks'], queryFn: getPositionChecks })
+  const total = (checks ?? []).reduce((n, c) => n + c.issues.length, 0)
+
+  return (
+    <div className="bg-surface-container-lowest rounded-xl shadow-card">
+      <div className="flex items-start gap-4 px-6 py-5 border-b border-outline-variant">
+        <div className="w-10 h-10 rounded-lg bg-surface-container-high flex items-center justify-center flex-shrink-0">
+          <span className="material-symbols-outlined text-on-surface-variant text-xl">fact_check</span>
+        </div>
+        <div>
+          <h2 className="text-headline-sm text-on-surface">Position Checks</h2>
+          <p className="text-body-md text-on-surface-variant mt-1 max-w-2xl">
+            Compares each account&apos;s latest positions import with what its transactions say it held that day. A
+            mismatch usually means an opening trade that was never imported, or a trade the ledger applied wrongly.
+          </p>
+        </div>
+      </div>
+      <div className="px-6 py-5 space-y-6">
+        {isLoading && <p className="text-body-md text-on-surface-variant">Checking…</p>}
+        {isError && <p className="text-body-md text-error">Failed to load position checks.</p>}
+        {checks && checks.length === 0 && (
+          <p className="text-body-md text-on-surface-variant">No positions imported yet - upload a positions file for an account to check it.</p>
+        )}
+        {checks && checks.length > 0 && total === 0 && (
+          <p className="flex items-center gap-2 text-body-md text-secondary font-semibold">
+            <span className="material-symbols-outlined text-xl">check_circle</span>
+            Every account matches its latest positions file.
+          </p>
+        )}
+        {checks?.map((c) => (
+          <div key={c.account_id}>
+            <div className="flex flex-wrap items-baseline gap-x-3 mb-2">
+              <h3 className="text-body-lg font-semibold text-on-surface">{c.account_name}</h3>
+              <span className="text-label-sm text-on-surface-variant">as of {formatDate(c.as_of)}</span>
+              {c.issues.length === 0 ? (
+                <span className="text-label-sm font-semibold text-secondary">Matches</span>
+              ) : (
+                <span className="text-label-sm font-semibold text-error">
+                  {c.issues.length} {c.issues.length === 1 ? 'mismatch' : 'mismatches'}
+                </span>
+              )}
+            </div>
+            {c.issues.length > 0 && <PositionIssues issues={c.issues} />}
+          </div>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 export default function Admin() {
   const queryClient = useQueryClient()
 
@@ -234,6 +290,8 @@ export default function Admin() {
     queryClient.invalidateQueries({ queryKey: ['holdings'] })
     queryClient.invalidateQueries({ queryKey: ['accounts'] })
     queryClient.invalidateQueries({ queryKey: ['admin', 'logs'] })
+    queryClient.invalidateQueries({ queryKey: ['position-checks'] })
+    queryClient.invalidateQueries({ queryKey: ['value-history'] })
   }
 
   const prices = useMutation({ mutationFn: refreshPrices, onSuccess: onRunFinished })
@@ -245,11 +303,13 @@ export default function Admin() {
       <div className="mb-8">
         <h1 className="text-headline-lg text-on-surface mb-2">Admin</h1>
         <p className="text-body-lg text-on-surface-variant max-w-2xl">
-          Maintenance utilities you run by hand. Each one sweeps the whole portfolio and reports what it touched.
+          Checks on the imported data, and maintenance utilities you run by hand. Each utility sweeps the whole portfolio and reports what it touched.
         </p>
       </div>
 
       <div className="space-y-6">
+        <PositionChecksCard />
+
         <UtilityCard
           icon="trending_up"
           title="Refresh Stock Prices"

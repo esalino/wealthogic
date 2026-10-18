@@ -666,7 +666,7 @@ function doughnutGradient(slices: AllocationSlice[]): string {
   return `conic-gradient(${stops.join(', ')})`
 }
 
-const ASSET_TYPES = ['Stock', 'ETF', 'Mutual Fund', 'Bond', 'Money Market', 'Savings', 'Crypto', 'Other']
+const ASSET_TYPES = ['Stock', 'ETF', 'Mutual Fund', 'Bond', 'Money Market', 'Savings', 'Cash', 'Crypto', 'Other']
 
 // Asset types whose worth is a balance rather than a share count at a price. A
 // money-market fund holds a stable $1 NAV, so quantity * price is a roundabout
@@ -675,7 +675,7 @@ const ASSET_TYPES = ['Stock', 'ETF', 'Mutual Fund', 'Bond', 'Money Market', 'Sav
 // the same line (its "value-only" rows) and takes the value straight from the
 // broker, so the manual form has to be able to say the same thing. A bank
 // savings account is the same shape with no shares at all - just a balance.
-const VALUE_ONLY_ASSET_TYPES = new Set(['Money Market', 'Savings'])
+const VALUE_ONLY_ASSET_TYPES = new Set(['Money Market', 'Savings', 'Cash'])
 
 function isValueOnly(assetType: string): boolean {
   return VALUE_ONLY_ASSET_TYPES.has(assetType)

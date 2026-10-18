@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/eriksalino/wealthogic/api/internal/marketdata"
+	"github.com/eriksalino/wealthogic/api/internal/portfolio"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 )
@@ -17,6 +18,10 @@ type Result struct {
 	Updated    int `json:"updated"`
 	Skipped    int `json:"skipped"`
 	Duplicates int `json:"duplicates"`
+
+	// Issues are positions the file lists differently from the lot ledger -
+	// set by a positions import of a single account.
+	Issues []portfolio.PositionIssue `json:"issues,omitempty"`
 } // @name UploadResult
 
 // Options carries request-level context a handler may need beyond the file
@@ -47,6 +52,7 @@ func NewRegistry() *Registry {
 	r := &Registry{handlers: map[string]FileHandler{}}
 	r.register(FileTypeHoldings, "fidelity", &fidelityHoldingsHandler{})
 	r.register(FileTypeTransactions, "fidelity", &fidelityTransactionsHandler{})
+	r.register(FileTypeTransactions, "ally", &allySavingsHandler{})
 	return r
 }
 

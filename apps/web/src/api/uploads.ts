@@ -1,9 +1,15 @@
+import type { PositionIssue } from './reconciliation'
+
 const API_BASE = import.meta.env.API_URL ?? 'http://localhost:8080'
 
 export interface UploadResult {
   created: number
   updated: number
   skipped: number
+  duplicates?: number
+  // Positions a single account's positions file lists differently from the
+  // lot ledger. Absent for other imports.
+  issues?: PositionIssue[]
 }
 
 export interface UploadParams {

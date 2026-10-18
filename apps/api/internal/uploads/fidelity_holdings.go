@@ -86,8 +86,16 @@ func (h *fidelityHoldingsHandler) Process(db *gorm.DB, file io.Reader, opts Opti
 	// file is a snapshot of the day it was downloaded, which its footer says;
 	// without one, the upload itself is the best guess at when.
 	var cash float64
-	asOf := time.Now()
+	var coreHolding *uuid.UUID
+	now := time.Now()
+	asOf := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
 	accountNumbers := map[string]bool{}
+
+	// What the file says the account held, recorded once the file is known to
+	// be one account's: the balance of each balance-valued position, and the
+	// quantity of every other one, which the ledger is reconciled against.
+	var snapshot []models.HoldingBalance
+	balanceHoldings := map[uuid.UUID]bool{}
 	for {
 		record, err := reader.Read()
 		if errors.Is(err, io.EOF) {
@@ -129,7 +137,11 @@ func (h *fidelityHoldingsHandler) Process(db *gorm.DB, file io.Reader, opts Opti
 			accountNumbers[acct] = true
 		}
 
-		symbol := strings.TrimSuffix(strings.TrimSpace(record[fidColSymbol]), "**")
+		// Fidelity marks the core position - the money market the account's
+		// cash sweeps into - with a trailing "**".
+		rawSymbol := strings.TrimSpace(record[fidColSymbol])
+		isCore := strings.HasSuffix(rawSymbol, "**")
+		symbol := strings.TrimSuffix(rawSymbol, "**")
 		description := strings.TrimSpace(record[fidColDescription])
 		if symbol == "" || symbol == "Symbol" || description == "" {
 			result.Skipped++
@@ -157,11 +169,14 @@ func (h *fidelityHoldingsHandler) Process(db *gorm.DB, file io.Reader, opts Opti
 		// transaction ledger, which is the one place a position is actually
 		// derived. A holding left sitting at zero here is the signal that its
 		// transactions haven't been imported yet.
-		valueOnly := parseDollar(record[fidColQuantity]) == 0
+		//
+		// A money market is valued by balance even when the row has a quantity
+		// (a fund bought outside the sweep): at a $1 NAV the value is the point.
+		fileQuantity := parseDollar(record[fidColQuantity])
+		valueOnly := fileQuantity == 0 || assetType == cashAssetType
 		currentValue := 0.0
 		if valueOnly {
 			currentValue = parseDollar(record[fidColCurrentValue])
-			cash += currentValue
 		}
 
 		var holding models.Holding
@@ -211,20 +226,43 @@ func (h *fidelityHoldingsHandler) Process(db *gorm.DB, file io.Reader, opts Opti
 				return nil, fmt.Errorf("failed to recompute holding %s: %w", symbol, err)
 			}
 		}
+
+		switch {
+		case isCore:
+			// The core fund is the account's cash. Its balance is recorded
+			// below, with the pending activity that's still to settle out of it.
+			id := holding.ID
+			coreHolding = &id
+			cash += currentValue
+		case valueOnly:
+			balanceHoldings[holding.ID] = true
+			row := models.HoldingBalance{HoldingID: holding.ID, Value: currentValue}
+			if fileQuantity != 0 {
+				row.Quantity = &fileQuantity
+			}
+			snapshot = append(snapshot, row)
+		default:
+			q := fileQuantity
+			snapshot = append(snapshot, models.HoldingBalance{
+				HoldingID: holding.ID, Value: parseDollar(record[fidColCurrentValue]), Quantity: &q,
+			})
+		}
 	}
 
 	if !sawHeader {
 		return nil, wrongFileError("holdings")
 	}
 
-	// Cash is the account's own, so it's recorded only when the file is
-	// attributable to one: uploaded against an account, and covering a single
-	// one. An all-accounts export would otherwise pool every account's cash
-	// into whichever one it was uploaded to.
+	// Balances are the account's own, so they're recorded only when the file
+	// is attributable to one: uploaded against an account, and covering a
+	// single one. An all-accounts export would otherwise pool every account's
+	// positions into whichever one it was uploaded to.
 	if opts.AccountID != uuid.Nil && len(accountNumbers) == 1 {
-		if err := portfolio.SetAccountCash(db, opts.AccountID, cash, asOf); err != nil {
-			return nil, fmt.Errorf("failed to record cash balance: %w", err)
+		issues, err := recordPositionsSnapshot(db, opts.AccountID, asOf, coreHolding, cash, snapshot, balanceHoldings)
+		if err != nil {
+			return nil, err
 		}
+		result.Issues = issues
 	}
 	// Holdings are shared, so the new prices move every account that holds
 	// one of these symbols - not just the one the file was uploaded to.
@@ -242,6 +280,53 @@ func (h *fidelityHoldingsHandler) Process(db *gorm.DB, file io.Reader, opts Opti
 		return nil, err
 	}
 	return result, nil
+}
+
+// recordPositionsSnapshot stores what a positions file says one account held
+// on asOf, then checks the ledger against it.
+//
+// Cash goes to the account's cash holding: the core fund the file named, which
+// the account is pointed at, or the account's existing cash holding when the
+// file has no core row.
+func recordPositionsSnapshot(db *gorm.DB, accountID uuid.UUID, asOf time.Time, coreHolding *uuid.UUID, cash float64,
+	snapshot []models.HoldingBalance, balanceHoldings map[uuid.UUID]bool) ([]portfolio.PositionIssue, error) {
+	var issues []portfolio.PositionIssue
+	err := db.Transaction(func(tx *gorm.DB) error {
+		var cashHolding uuid.UUID
+		if coreHolding != nil {
+			if err := portfolio.SetCashHolding(tx, accountID, *coreHolding); err != nil {
+				return fmt.Errorf("failed to set cash holding: %w", err)
+			}
+			cashHolding = *coreHolding
+		} else {
+			id, err := portfolio.AccountCashHolding(tx, accountID)
+			if err != nil {
+				return fmt.Errorf("failed to find cash holding: %w", err)
+			}
+			cashHolding = id
+		}
+		balanceHoldings[cashHolding] = true
+		// Dated here rather than as rows are read: the file's date is in its
+		// footer, after every position.
+		rows := append(snapshot, models.HoldingBalance{HoldingID: cashHolding, Value: cash})
+		for i := range rows {
+			rows[i].AccountID = accountID
+			rows[i].Date = asOf
+		}
+		if err := portfolio.RecordHoldingBalances(tx, rows); err != nil {
+			return fmt.Errorf("failed to record balances: %w", err)
+		}
+		for id := range balanceHoldings {
+			if err := portfolio.RecalcBalanceHolding(tx, id); err != nil {
+				return fmt.Errorf("failed to recompute holding value: %w", err)
+			}
+		}
+
+		var err error
+		issues, err = portfolio.ReconcilePositions(tx, accountID, asOf)
+		return err
+	})
+	return issues, err
 }
 
 // downloadedDate reads the snapshot date from the export's footer line.

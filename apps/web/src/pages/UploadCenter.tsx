@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { getUploads, getUploadTransactions } from '../api/uploads'
+import { deletePrices, getPriceCoverage, uploadPrices } from '../api/assetPrices'
 import { formatDate, formatDateTime } from '../lib/datetime'
 
 const PAGE_SIZES = [10, 20, 50]
@@ -26,6 +27,7 @@ const fmtSignedCurrency = (n: number) => `${(n ?? 0) < 0 ? '-' : '+'}${fmtCurren
 const DATA_TYPE_LABELS: Record<string, string> = {
   holdings: 'Positions',
   transactions: 'Transactions',
+  prices: 'Prices',
 }
 
 function dataTypeChip(fileType: string) {
@@ -35,9 +37,11 @@ function dataTypeChip(fileType: string) {
   // Positions and transactions are different kinds of import, not a ranking, so
   // the two chips differ in hue only - neither reads as better than the other.
   const tone =
-    fileType === 'holdings'
-      ? 'bg-surface-container-high text-on-surface-variant'
-      : 'bg-secondary-container text-on-secondary-container'
+    fileType === 'transactions'
+      ? 'bg-secondary-container text-on-secondary-container'
+      : fileType === 'prices'
+        ? 'bg-primary-fixed text-on-primary-fixed'
+        : 'bg-surface-container-high text-on-surface-variant'
   return (
     <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-label-sm font-semibold ${tone}`}>
       {label}
@@ -101,6 +105,148 @@ function StateRow({ colSpan, children }: { colSpan: number; children: React.Reac
   )
 }
 
+// ── Price history ─────────────────────────────────────────────────────────────
+
+const PRICE_ASSET_TYPES = ['Stock', 'ETF', 'Mutual Fund', 'Option', 'Bond', 'Crypto', 'Other']
+
+// A Yahoo download is named for its ticker ("AAPL.csv"), so the file name is a
+// good first guess at the symbol.
+function symbolFromFileName(name: string) {
+  const base = name.replace(/\.[^.]+$/, '').trim()
+  return /^[A-Za-z0-9.^-]{1,12}$/.test(base) ? base.toUpperCase() : ''
+}
+
+function PriceHistoryCard() {
+  const queryClient = useQueryClient()
+  const [file, setFile] = useState<File | null>(null)
+  const [symbol, setSymbol] = useState('')
+  const [assetType, setAssetType] = useState('Stock')
+
+  const coverageQuery = useQuery({ queryKey: ['price-coverage'], queryFn: getPriceCoverage })
+  const coverage = coverageQuery.data ?? []
+
+  const invalidate = () => {
+    queryClient.invalidateQueries({ queryKey: ['price-coverage'] })
+    queryClient.invalidateQueries({ queryKey: ['value-history'] })
+    queryClient.invalidateQueries({ queryKey: ['uploads'] })
+  }
+
+  const upload = useMutation({ mutationFn: uploadPrices, onSuccess: invalidate })
+  const remove = useMutation({ mutationFn: deletePrices, onSuccess: invalidate })
+
+  const inputCls = 'w-full px-3 py-2.5 bg-surface-container-low border border-outline-variant rounded-lg text-body-md text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary/30 focus:border-secondary transition-colors'
+
+  function chooseFile(f: File | null) {
+    setFile(f)
+    upload.reset()
+    if (f) {
+      const guess = symbolFromFileName(f.name)
+      if (guess) setSymbol(guess)
+    }
+  }
+
+  function submit() {
+    if (!file || !symbol.trim()) return
+    upload.mutate({ file, symbol: symbol.trim().toUpperCase(), assetType })
+  }
+
+  function confirmDelete(sym: string) {
+    if (window.confirm(`Delete all price history for ${sym}?`)) remove.mutate(sym)
+  }
+
+  return (
+    <div className="bg-surface-container-lowest rounded-xl shadow-card">
+      <div className="px-6 py-4 border-b border-outline-variant">
+        <h2 className="text-headline-sm text-on-surface">Price History</h2>
+        <p className="text-body-md text-on-surface-variant mt-1">
+          Daily prices for valuing past dates on the dashboard. One symbol per file, with a header row; Date and Close are
+          required, and Open, High, Low, Adj Close and Volume are kept when present. Use split-adjusted closes (Yahoo&apos;s
+          Close column is).
+        </p>
+      </div>
+
+      <div className="px-6 py-4 border-b border-outline-variant">
+        <div className="grid grid-cols-1 md:grid-cols-[2fr_1fr_1fr_auto] gap-4 items-end">
+          <div>
+            <label className="block text-label-sm font-semibold text-on-surface mb-1.5">File</label>
+            <label className="flex items-center gap-2 px-3 py-2.5 border border-dashed border-outline-variant rounded-lg cursor-pointer hover:bg-surface-container-low transition-colors">
+              <span className="material-symbols-outlined text-xl text-on-surface-variant">folder_open</span>
+              <span className="text-body-md text-on-surface-variant truncate">{file ? file.name : 'Choose a CSV file'}</span>
+              <input
+                type="file"
+                accept=".csv,.tsv,.txt"
+                className="hidden"
+                onChange={(e) => { chooseFile(e.target.files?.[0] ?? null); e.target.value = '' }}
+              />
+            </label>
+          </div>
+          <div>
+            <label className="block text-label-sm font-semibold text-on-surface mb-1.5">Symbol</label>
+            <input value={symbol} onChange={(e) => { setSymbol(e.target.value); upload.reset() }} placeholder="AAPL" className={`${inputCls} uppercase`} />
+          </div>
+          <div>
+            <label className="block text-label-sm font-semibold text-on-surface mb-1.5">Asset Type</label>
+            <select value={assetType} onChange={(e) => setAssetType(e.target.value)} className={inputCls}>
+              {PRICE_ASSET_TYPES.map((t) => <option key={t}>{t}</option>)}
+            </select>
+          </div>
+          <button
+            onClick={submit}
+            disabled={upload.isPending || !file || !symbol.trim()}
+            className="px-4 py-2.5 bg-primary text-on-primary rounded-lg text-body-md font-semibold hover:opacity-90 transition-opacity disabled:opacity-50"
+          >
+            {upload.isPending ? 'Importing…' : 'Import'}
+          </button>
+        </div>
+        {upload.data && (
+          <div className="mt-3 rounded-lg bg-secondary-container px-3 py-2.5 text-body-md text-on-secondary-container">
+            Imported: {upload.data.created} new days, {upload.data.updated} updated, {upload.data.skipped} rows skipped.
+          </div>
+        )}
+        {upload.error && <p className="mt-3 text-body-md text-error">{(upload.error as Error).message}</p>}
+        {remove.error && <p className="mt-3 text-body-md text-error">{(remove.error as Error).message}</p>}
+      </div>
+
+      <div className="overflow-x-auto">
+        <table className="w-full">
+          <thead>
+            <tr className="border-b border-outline-variant">
+              <th className="text-left px-6 py-3 text-label-caps text-on-surface-variant uppercase">Symbol</th>
+              <th className="text-left px-6 py-3 text-label-caps text-on-surface-variant uppercase">Asset Type</th>
+              <th className="text-right px-6 py-3 text-label-caps text-on-surface-variant uppercase">Date Range</th>
+              <th className="text-right px-6 py-3 text-label-caps text-on-surface-variant uppercase">Days</th>
+              <th className="w-12" />
+            </tr>
+          </thead>
+          <tbody>
+            {coverageQuery.isLoading && <StateRow colSpan={5}>Loading price history…</StateRow>}
+            {coverageQuery.isError && <StateRow colSpan={5}><span className="text-error">Failed to load price history.</span></StateRow>}
+            {!coverageQuery.isLoading && !coverageQuery.isError && coverage.length === 0 && <StateRow colSpan={5}>No price history uploaded yet.</StateRow>}
+            {coverage.map((row) => (
+              <tr key={row.symbol} className="border-b border-outline-variant last:border-0 hover:bg-surface-container-low transition-colors">
+                <td className="px-6 py-3 text-body-md font-medium text-on-surface">{row.symbol}</td>
+                <td className="px-6 py-3 text-body-md text-on-surface-variant">{row.asset_type}</td>
+                <td className="px-6 py-3 text-right text-body-md text-on-surface-variant tabular-nums whitespace-nowrap">{fmtRange(row.first_date, row.last_date)}</td>
+                <td className="px-6 py-3 text-right text-data-tabular text-on-surface tabular-nums">{row.days.toLocaleString('en-US')}</td>
+                <td className="px-3 py-3 text-right">
+                  <button
+                    onClick={() => confirmDelete(row.symbol)}
+                    disabled={remove.isPending}
+                    title={`Delete ${row.symbol} prices`}
+                    className="w-8 h-8 inline-flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container-high hover:text-error transition-colors disabled:opacity-40"
+                  >
+                    <span className="material-symbols-outlined text-xl">delete</span>
+                  </button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  )
+}
+
 export default function UploadCenter() {
   const [historyPage, setHistoryPage] = useState<Pagination>({ pageIndex: 0, pageSize: 10 })
   const [txnPage, setTxnPage] = useState<Pagination>({ pageIndex: 0, pageSize: 10 })
@@ -123,11 +269,13 @@ export default function UploadCenter() {
       <div className="mb-8">
         <h1 className="text-headline-lg text-on-surface mb-2">Upload Center</h1>
         <p className="text-body-lg text-on-surface-variant max-w-2xl">
-          Review your imported files and the transactions they contained.
+          Review your imported files and the transactions they contained, and upload price history.
         </p>
       </div>
 
       <div className="space-y-6">
+        <PriceHistoryCard />
+
         {/* Upload History table */}
         <div className="bg-surface-container-lowest rounded-xl shadow-card">
           <div className="px-6 py-4 border-b border-outline-variant">

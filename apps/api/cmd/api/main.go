@@ -67,6 +67,9 @@ func main() {
 	adminHandler := handlers.NewAdminHandler(database)
 	strategyHandler := handlers.NewStrategyHandler(database)
 	tradeHandler := handlers.NewTradeHandler(database)
+	assetPriceHandler := handlers.NewAssetPriceHandler(database)
+	performanceHandler := handlers.NewPerformanceHandler(database)
+	reconciliationHandler := handlers.NewReconciliationHandler(database)
 
 	r := gin.Default()
 
@@ -136,6 +139,12 @@ func main() {
 	r.PATCH("/trades/:id/fills/:fill_id", tradeHandler.UpdateFill)
 	r.DELETE("/trades/:id/fills/:fill_id", tradeHandler.RemoveFill)
 	r.PUT("/trades/:id/rule-checks", tradeHandler.UpdateRuleChecks)
+
+	r.POST("/asset-prices/upload", assetPriceHandler.UploadPrices)
+	r.GET("/asset-prices/coverage", assetPriceHandler.GetCoverage)
+	r.DELETE("/asset-prices/:symbol", assetPriceHandler.DeletePrices)
+	r.GET("/performance/value-history", performanceHandler.GetValueHistory)
+	r.GET("/reconciliation/positions", reconciliationHandler.GetPositionChecks)
 
 	r.GET("/admin/logs/latest", adminHandler.GetLatestLogs)
 

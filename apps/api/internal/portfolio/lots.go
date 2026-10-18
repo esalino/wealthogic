@@ -230,8 +230,8 @@ func depleteLots(tx *gorm.DB, closing *models.Transaction, holding *models.Holdi
 // RebuildHolding replays a holding's whole lot ledger from its transactions and
 // splits: every lot is reset to full, every disposal event is dropped, and the
 // opening and closing trades are replayed oldest first, so each close draws
-// only from lots that existed when it happened. Then the aggregates are
-// recomputed. A single close's depletion can't be reversed in isolation, so any
+// only from lots that existed when it happened (see replayOrder for how a
+// day's trades are ordered). Then the aggregates are recomputed. A single close's depletion can't be reversed in isolation, so any
 // change to a holding's trades or splits rebuilds the whole holding.
 //
 // Lots are updated in place, matched by their opening transaction, so a lot
@@ -293,7 +293,7 @@ func RebuildHolding(tx *gorm.DB, holdingID uuid.UUID, strict bool) error {
 
 	costBasisMethod := map[uuid.UUID]string{}
 	kept := map[uuid.UUID]bool{}
-	for i := range trades {
+	for _, i := range replayOrder(trades, splits) {
 		trade := &trades[i]
 
 		if trade.Effect == models.EffectOpen {

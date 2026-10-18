@@ -19,14 +19,12 @@ type Account struct {
 	DefaultCostBasis string         `gorm:"not null;default:FIFO"                           json:"default_cost_basis"`
 	Balance          float64        `json:"balance"`
 
-	// CashBalance is the account's uninvested cash (core money market and
-	// pending activity), as the broker last reported it. Positions are derived
-	// from tax lots, but cash never forms a lot, so it can only come from an
-	// import. CashBalanceAsOf is the date the broker's figure describes; nil
-	// means no import has reported cash, and an account with neither cash nor
-	// lots keeps a hand-entered Balance (see portfolio.RecalcAccountBalance).
-	CashBalance     float64    `gorm:"not null;default:0" json:"cash_balance"`
-	CashBalanceAsOf *time.Time `gorm:"type:date"          json:"cash_balance_as_of"`
+	// CashHoldingID is the holding the account's cash sits in: its core sweep
+	// fund (a Fidelity core money market) once a positions import has named
+	// it, or the generic Cash holding until then. Cash is a position like any
+	// other, valued by its balance history (see HoldingBalance); this only says
+	// which holding an import's cash figure belongs to.
+	CashHoldingID *uuid.UUID `gorm:"type:uuid" json:"cash_holding_id"`
 
 	Transactions []Transaction `json:"transactions,omitempty"`
 	Owners       []User        `gorm:"many2many:account_owners;"                       json:"owners,omitempty"`

@@ -14,6 +14,7 @@ import (
 const (
 	FileTypeHoldings     = "holdings"
 	FileTypeTransactions = "transactions"
+	FileTypePrices       = "prices"
 )
 
 // baseFileName strips any directory part from an uploaded file's name.

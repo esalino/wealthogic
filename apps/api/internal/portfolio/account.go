@@ -1,49 +1,206 @@
 package portfolio
 
 import (
+	"errors"
+	"math"
 	"time"
 
 	"github.com/eriksalino/wealthogic/api/internal/models"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
-// SetAccountCash records the cash an import reported for an account, unless the
-// account already holds a figure from a later date. Files arrive out of order -
-// last year's history uploaded after this month's positions - and an older
-// snapshot must not overwrite a newer one.
-func SetAccountCash(tx *gorm.DB, accountID uuid.UUID, cash float64, asOf time.Time) error {
-	var account models.Account
-	if err := tx.Select("id", "cash_balance_as_of").First(&account, "id = ?", accountID).Error; err != nil {
-		return err
+// CashHolding returns the generic Cash holding, creating it on first use. It
+// is shared like every holding; which account's cash a balance is comes from
+// the balance row.
+func CashHolding(tx *gorm.DB) (*models.Holding, error) {
+	var h models.Holding
+	err := tx.Where("symbol = ? AND asset_type = ?", models.CashHoldingSymbol, models.AssetTypeCash).First(&h).Error
+	if err == nil {
+		return &h, nil
 	}
-	if account.CashBalanceAsOf != nil && account.CashBalanceAsOf.After(asOf) {
-		return nil
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, err
 	}
-	return tx.Model(&models.Account{}).Where("id = ?", accountID).
-		Updates(map[string]any{"cash_balance": cash, "cash_balance_as_of": asOf}).Error
+	h = models.Holding{
+		AssetType:          models.AssetTypeCash,
+		Symbol:             models.CashHoldingSymbol,
+		Description:        "Cash",
+		ContractMultiplier: 1,
+	}
+	if err := tx.Create(&h).Error; err != nil {
+		return nil, err
+	}
+	return &h, nil
 }
 
-// RecalcAccountBalance derives an account's balance: its cash plus what its
-// open lots are worth at each holding's last price. A written option is a
+// AccountCashHolding returns the holding an account's cash is recorded
+// against: the one the account names, or else the generic Cash holding, which
+// the account is then pointed at.
+func AccountCashHolding(tx *gorm.DB, accountID uuid.UUID) (uuid.UUID, error) {
+	var account models.Account
+	if err := tx.Select("id", "cash_holding_id").First(&account, "id = ?", accountID).Error; err != nil {
+		return uuid.Nil, err
+	}
+	if account.CashHoldingID != nil {
+		return *account.CashHoldingID, nil
+	}
+	cash, err := CashHolding(tx)
+	if err != nil {
+		return uuid.Nil, err
+	}
+	if err := tx.Model(&models.Account{}).Where("id = ?", accountID).Update("cash_holding_id", cash.ID).Error; err != nil {
+		return uuid.Nil, err
+	}
+	return cash.ID, nil
+}
+
+// SetCashHolding names the holding an account's cash sits in - its core sweep
+// fund, once a positions file has said which that is. Cash history recorded
+// against the previous holding moves with it, since it was always this
+// account's cash; on a day both have a row, the new holding's row stands.
+func SetCashHolding(tx *gorm.DB, accountID, holdingID uuid.UUID) error {
+	var account models.Account
+	if err := tx.Select("id", "cash_holding_id").First(&account, "id = ?", accountID).Error; err != nil {
+		return err
+	}
+	previous := account.CashHoldingID
+	if previous != nil && *previous == holdingID {
+		return nil
+	}
+	if previous != nil {
+		if err := tx.Exec(`
+			DELETE FROM holding_balances old
+			USING holding_balances cur
+			WHERE old.account_id = ? AND old.holding_id = ?
+			  AND cur.account_id = old.account_id AND cur.holding_id = ? AND cur.date = old.date`,
+			accountID, *previous, holdingID).Error; err != nil {
+			return err
+		}
+		if err := tx.Model(&models.HoldingBalance{}).
+			Where("account_id = ? AND holding_id = ?", accountID, *previous).
+			Update("holding_id", holdingID).Error; err != nil {
+			return err
+		}
+	}
+	if err := tx.Model(&models.Account{}).Where("id = ?", accountID).Update("cash_holding_id", holdingID).Error; err != nil {
+		return err
+	}
+	if previous != nil {
+		// Its history just moved, so the old holding is empty - unless
+		// another account still keeps cash in it.
+		var remaining int64
+		if err := tx.Model(&models.HoldingBalance{}).Where("holding_id = ?", *previous).Count(&remaining).Error; err != nil {
+			return err
+		}
+		if remaining == 0 {
+			if err := tx.Model(&models.Holding{}).Where("id = ?", *previous).
+				Updates(map[string]any{"current_value": 0, "status": models.HoldingStatusClosed}).Error; err != nil {
+				return err
+			}
+		} else if err := RecalcBalanceHolding(tx, *previous); err != nil {
+			return err
+		}
+	}
+	return RecalcBalanceHolding(tx, holdingID)
+}
+
+// RecordHoldingBalances stores balances an import reported. A day already on
+// file is overwritten: the newer import is the one the user just chose to
+// load, and overlapping exports agree anyway.
+func RecordHoldingBalances(tx *gorm.DB, rows []models.HoldingBalance) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "account_id"}, {Name: "holding_id"}, {Name: "date"}},
+		DoUpdates: clause.AssignmentColumns([]string{"value", "quantity", "updated_at"}),
+	}).CreateInBatches(rows, 500).Error
+}
+
+// RecordCashHistory stores an account's closing cash for each day an import
+// reported one, against the account's cash holding.
+func RecordCashHistory(tx *gorm.DB, accountID uuid.UUID, daily map[time.Time]float64) error {
+	if len(daily) == 0 {
+		return nil
+	}
+	holdingID, err := AccountCashHolding(tx, accountID)
+	if err != nil {
+		return err
+	}
+	rows := make([]models.HoldingBalance, 0, len(daily))
+	for date, cash := range daily {
+		rows = append(rows, models.HoldingBalance{AccountID: accountID, HoldingID: holdingID, Date: date, Value: cash})
+	}
+	if err := RecordHoldingBalances(tx, rows); err != nil {
+		return err
+	}
+	return RecalcBalanceHolding(tx, holdingID)
+}
+
+// RecalcBalanceHolding sets a balance-valued holding's current value to what
+// every account holds of it now: each account's latest balance, summed.
+// Holdings are shared, so no one account's figure is the holding's. It's open
+// while any account holds some, like a position with shares.
+//
+// A holding with no balances recorded keeps the value it was given by hand.
+func RecalcBalanceHolding(tx *gorm.DB, holdingID uuid.UUID) error {
+	var result struct {
+		N     int64
+		Total float64
+	}
+	if err := tx.Raw(`
+		SELECT COUNT(*) AS n, COALESCE(SUM(value), 0) AS total FROM (
+			SELECT DISTINCT ON (account_id) value
+			FROM holding_balances WHERE holding_id = ?
+			ORDER BY account_id, date DESC
+		) latest`, holdingID).Scan(&result).Error; err != nil {
+		return err
+	}
+	if result.N == 0 {
+		return nil
+	}
+	status := models.HoldingStatusOpen
+	if math.Abs(result.Total) < 0.005 {
+		status = models.HoldingStatusClosed
+	}
+	return tx.Model(&models.Holding{}).Where("id = ?", holdingID).
+		Updates(map[string]any{"current_value": result.Total, "status": status}).Error
+}
+
+// latestBalanceValues is each balance-valued holding's latest value in one
+// account.
+func latestBalanceValues(tx *gorm.DB, accountID uuid.UUID) ([]float64, error) {
+	var values []float64
+	err := tx.Raw(`
+		SELECT DISTINCT ON (b.holding_id) b.value
+		FROM holding_balances b JOIN holdings h ON h.id = b.holding_id
+		WHERE b.account_id = ? AND h.asset_type IN ?
+		ORDER BY b.holding_id, b.date DESC`, accountID, models.BalanceAssetTypes).Scan(&values).Error
+	return values, err
+}
+
+// RecalcAccountBalance derives an account's balance: what its open lots are
+// worth at each holding's last price, plus the latest balance of each holding
+// valued by balance (its cash, a savings balance). A written option is a
 // liability, so a short lot counts against the balance.
 //
 // Holdings are shared across accounts, so the position is read from the
-// account's own lots rather than from a holding's aggregate CurrentValue.
+// account's own lots and balances rather than from a holding's aggregates.
 //
-// An account with no lots and no reported cash has nothing to derive a balance
+// An account with no lots and no balances has nothing to derive a balance
 // from - a bank account with no importer - so its hand-entered balance stands.
 func RecalcAccountBalance(tx *gorm.DB, accountID uuid.UUID) error {
-	var account models.Account
-	if err := tx.Select("id", "cash_balance", "cash_balance_as_of").First(&account, "id = ?", accountID).Error; err != nil {
-		return err
-	}
-
 	var lotCount int64
 	if err := tx.Model(&models.TaxLot{}).Where("account_id = ?", accountID).Count(&lotCount).Error; err != nil {
 		return err
 	}
-	if lotCount == 0 && account.CashBalanceAsOf == nil {
+	balances, err := latestBalanceValues(tx, accountID)
+	if err != nil {
+		return err
+	}
+	if lotCount == 0 && len(balances) == 0 {
 		return nil
 	}
 
@@ -72,7 +229,10 @@ func RecalcAccountBalance(tx *gorm.DB, accountID uuid.UUID) error {
 		}
 	}
 
-	balance := account.CashBalance
+	var balance float64
+	for _, v := range balances {
+		balance += v
+	}
 	for _, lot := range lots {
 		h, ok := holdings[lot.HoldingID]
 		if !ok {

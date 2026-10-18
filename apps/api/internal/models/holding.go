@@ -1,6 +1,7 @@
 package models
 
 import (
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,7 +28,14 @@ const (
 	// AssetTypeSavings is a bank savings account: a balance that earns
 	// interest, with no shares or price behind it.
 	AssetTypeSavings = "Savings"
+	// AssetTypeCash is uninvested cash with no fund behind it, held in the
+	// one shared Cash holding (see CashHoldingSymbol).
+	AssetTypeCash = "Cash"
 )
+
+// CashHoldingSymbol identifies the generic Cash holding. It can't be a ticker,
+// so no imported trade or dividend ever matches it by symbol.
+const CashHoldingSymbol = "$CASH"
 
 // defaultTaxClass is the tax class implied by an asset type alone. It mirrors
 // the importer's asset-type classification (see uploads.assetTypeFor) so an
@@ -188,7 +196,7 @@ func (h Holding) WantsProfile() bool {
 		return false
 	}
 	switch h.AssetType {
-	case AssetTypeOption, AssetTypeTreasury, AssetTypeSavings:
+	case AssetTypeOption, AssetTypeTreasury, AssetTypeSavings, AssetTypeCash:
 		return false
 	}
 	if _, isOption := ParseOptionSymbol(h.Symbol); isOption {
@@ -216,6 +224,18 @@ func (h Holding) WantsQuote() bool {
 	}
 	return true
 }
+
+// ValuedByBalance reports whether this holding is worth a balance rather than a
+// share count at a price: cash, a money-market fund held at a stable $1, a
+// savings account. Its value on any date is the latest HoldingBalance recorded
+// for it, and it never forms lots.
+func (h Holding) ValuedByBalance() bool {
+	return slices.Contains(BalanceAssetTypes, h.AssetType)
+}
+
+// BalanceAssetTypes are the asset types valued by balance (see
+// ValuedByBalance), as a list a query can filter on.
+var BalanceAssetTypes = []string{AssetTypeCash, AssetTypeMoneyMarket, AssetTypeSavings}
 
 // AfterFind populates the computed fields whenever a holding is read.
 func (h *Holding) AfterFind(*gorm.DB) error {

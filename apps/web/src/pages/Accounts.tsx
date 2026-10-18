@@ -11,6 +11,7 @@ import { useOutletContext } from 'react-router-dom'
 import { type Account, createAccount, getAccounts, updateAccount } from '../api/accounts'
 import { createUser, getUsers } from '../api/users'
 import { uploadFile } from '../api/uploads'
+import PositionIssues from '../components/PositionIssues'
 
 interface OutletCtx {
   addAccountOpen: boolean
@@ -430,7 +431,12 @@ const FILE_TYPES = [
   { value: 'holdings', label: 'Holdings' },
   { value: 'transactions', label: 'Transactions' },
 ]
-const INSTITUTIONS = [{ value: 'fidelity', label: 'Fidelity' }]
+// Which file types each institution's importer reads. A bank export is only
+// ever account activity.
+const INSTITUTIONS = [
+  { value: 'fidelity', label: 'Fidelity', fileTypes: ['holdings', 'transactions'] },
+  { value: 'ally', label: 'Ally Bank', fileTypes: ['transactions'] },
+]
 
 function UploadAccountModal({ account, onClose }: { account: Account | null; onClose: () => void }) {
   const queryClient = useQueryClient()
@@ -449,12 +455,23 @@ function UploadAccountModal({ account, onClose }: { account: Account | null; onC
       queryClient.invalidateQueries({ queryKey: ['tax-lots'] })
       queryClient.invalidateQueries({ queryKey: ['uploads'] })
       queryClient.invalidateQueries({ queryKey: ['upload-transactions'] })
+      queryClient.invalidateQueries({ queryKey: ['value-history'] })
+      queryClient.invalidateQueries({ queryKey: ['position-checks'] })
     },
   })
 
   if (!account) return null
 
   const inputCls = 'w-full px-3 py-2.5 bg-surface-container-low border border-outline-variant rounded-lg text-body-md text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary/30 focus:border-secondary transition-colors'
+
+  const fileTypes = INSTITUTIONS.find((i) => i.value === institution)?.fileTypes ?? []
+
+  function chooseInstitution(value: string) {
+    setInstitution(value)
+    reset()
+    const types = INSTITUTIONS.find((i) => i.value === value)?.fileTypes ?? []
+    if (!types.includes(fileType)) setFileType(types[0])
+  }
 
   function submit() {
     if (!file) return
@@ -484,12 +501,12 @@ function UploadAccountModal({ account, onClose }: { account: Account | null; onC
             <div>
               <label className="block text-label-sm font-semibold text-on-surface mb-1.5">Data Type</label>
               <select value={fileType} onChange={(e) => { setFileType(e.target.value); reset() }} className={inputCls}>
-                {FILE_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                {FILE_TYPES.filter((t) => fileTypes.includes(t.value)).map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
               </select>
             </div>
             <div>
               <label className="block text-label-sm font-semibold text-on-surface mb-1.5">Institution</label>
-              <select value={institution} onChange={(e) => setInstitution(e.target.value)} className={inputCls}>
+              <select value={institution} onChange={(e) => chooseInstitution(e.target.value)} className={inputCls}>
                 {INSTITUTIONS.map((i) => <option key={i.value} value={i.value}>{i.label}</option>)}
               </select>
             </div>
@@ -509,9 +526,26 @@ function UploadAccountModal({ account, onClose }: { account: Account | null; onC
             </label>
           </div>
 
+          {institution === 'ally' && !result && (
+            <p className="text-body-md text-on-surface-variant">
+              Interest is recorded as income; other activity only moves the balance. On the first import, the account&apos;s
+              current balance ({account.balance.toLocaleString('en-US', { style: 'currency', currency: 'USD' })}) is taken as the balance the day before the file&apos;s first row.
+            </p>
+          )}
           {result && (
             <div className="rounded-lg bg-secondary-container px-3 py-2.5 text-body-sm text-on-secondary-container">
               Imported: {result.created} created, {result.updated} updated, {result.skipped} skipped.
+            </div>
+          )}
+          {result?.issues && result.issues.length > 0 && (
+            <div className="rounded-lg border border-error/40 px-3 py-2.5">
+              <p className="flex items-center gap-2 text-body-md font-semibold text-error mb-2">
+                <span className="material-symbols-outlined text-xl">warning</span>
+                {result.issues.length} {result.issues.length === 1 ? 'position doesn\'t' : 'positions don\'t'} match the transaction ledger
+              </p>
+              <div className="max-h-48 overflow-y-auto">
+                <PositionIssues issues={result.issues} />
+              </div>
             </div>
           )}
           {error && <p className="text-body-sm text-error">{(error as Error).message}</p>}

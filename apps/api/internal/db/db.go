@@ -38,6 +38,7 @@ func Connect() (*gorm.DB, error) {
 		&models.TaxJurisdiction{}, &models.TaxRule{}, &models.TaxProfile{}, &models.TaxTreatment{},
 		&models.AdminLog{}, &models.TaxLot{}, &models.StockSplit{},
 		&models.Strategy{}, &models.StrategyRule{}, &models.Trade{}, &models.TradeFill{}, &models.TradeRuleCheck{},
+		&models.AssetPrice{}, &models.HoldingBalance{},
 	); err != nil {
 		return nil, err
 	}

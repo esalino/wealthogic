@@ -137,6 +137,122 @@ const docTemplate = `{
                 }
             }
         },
+        "/asset-prices/coverage": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "asset-prices"
+                ],
+                "summary": "List the symbols with price history and the dates each covers",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/PriceCoverage"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/asset-prices/upload": {
+            "post": {
+                "description": "CSV (or tab-separated) with a header row. Date and Close are required; Open, High, Low, Adj Close and Volume are read when present. Close should be split-adjusted. Dates already on file are overwritten.",
+                "consumes": [
+                    "multipart/form-data"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "asset-prices"
+                ],
+                "summary": "Upload a daily price history for one symbol",
+                "parameters": [
+                    {
+                        "type": "file",
+                        "description": "Price history file",
+                        "name": "file",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Symbol the prices are for",
+                        "name": "symbol",
+                        "in": "formData",
+                        "required": true
+                    },
+                    {
+                        "type": "string",
+                        "description": "Asset type (default Stock)",
+                        "name": "asset_type",
+                        "in": "formData"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/UploadResult"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/asset-prices/{symbol}": {
+            "delete": {
+                "tags": [
+                    "asset-prices"
+                ],
+                "summary": "Delete all price history for a symbol",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Symbol",
+                        "name": "symbol",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "204": {
+                        "description": "No Content"
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/distributions": {
             "get": {
                 "produces": [
@@ -669,6 +785,84 @@ const docTemplate = `{
                             "type": "object",
                             "additionalProperties": {
                                 "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/performance/value-history": {
+            "get": {
+                "description": "One point per period end from the earliest activity on file, with today as the last point. Past dates are valued from cash history, lots and uploaded prices; points that fell back to an older price are marked estimated.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "performance"
+                ],
+                "summary": "Portfolio value at the end of each month or year",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "monthly (default) or yearly",
+                        "name": "interval",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/ValueHistory"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/reconciliation/positions": {
+            "get": {
+                "description": "One entry per account that has had a positions import, checked as of that file's date. Issues are positions where the broker's quantity and the ledger's differ. Computed on request, so fixing the ledger clears them.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "reconciliation"
+                ],
+                "summary": "Compare each account's latest positions import against the lot ledger",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "type": "array",
+                            "items": {
+                                "$ref": "#/definitions/AccountPositionCheck"
                             }
                         }
                     },
@@ -2615,11 +2809,8 @@ const docTemplate = `{
                 "balance": {
                     "type": "number"
                 },
-                "cash_balance": {
-                    "description": "CashBalance is the account's uninvested cash (core money market and\npending activity), as the broker last reported it. Positions are derived\nfrom tax lots, but cash never forms a lot, so it can only come from an\nimport. CashBalanceAsOf is the date the broker's figure describes; nil\nmeans no import has reported cash, and an account with neither cash nor\nlots keeps a hand-entered Balance (see portfolio.RecalcAccountBalance).",
-                    "type": "number"
-                },
-                "cash_balance_as_of": {
+                "cash_holding_id": {
+                    "description": "CashHoldingID is the holding the account's cash sits in: its core sweep\nfund (a Fidelity core money market) once a positions import has named\nit, or the generic Cash holding until then. Cash is a position like any\nother, valued by its balance history (see HoldingBalance); this only says\nwhich holding an import's cash figure belongs to.",
                     "type": "string"
                 },
                 "created_at": {
@@ -2648,6 +2839,26 @@ const docTemplate = `{
                 },
                 "updated_at": {
                     "type": "string"
+                }
+            }
+        },
+        "AccountPositionCheck": {
+            "type": "object",
+            "properties": {
+                "account_id": {
+                    "type": "string"
+                },
+                "account_name": {
+                    "type": "string"
+                },
+                "as_of": {
+                    "type": "string"
+                },
+                "issues": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/PositionIssue"
+                    }
                 }
             }
         },
@@ -3069,6 +3280,20 @@ const docTemplate = `{
                 }
             }
         },
+        "ExcludedAccount": {
+            "type": "object",
+            "properties": {
+                "balance": {
+                    "type": "number"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "name": {
+                    "type": "string"
+                }
+            }
+        },
         "Holding": {
             "type": "object",
             "properties": {
@@ -3388,6 +3613,63 @@ const docTemplate = `{
                 },
                 "total": {
                     "type": "integer"
+                }
+            }
+        },
+        "PositionIssue": {
+            "type": "object",
+            "properties": {
+                "asset_type": {
+                    "type": "string"
+                },
+                "broker_quantity": {
+                    "type": "number"
+                },
+                "holding_id": {
+                    "type": "string"
+                },
+                "ledger_quantity": {
+                    "type": "number"
+                },
+                "symbol": {
+                    "type": "string"
+                }
+            }
+        },
+        "PriceCoverage": {
+            "type": "object",
+            "properties": {
+                "asset_type": {
+                    "type": "string"
+                },
+                "days": {
+                    "type": "integer"
+                },
+                "first_date": {
+                    "type": "string"
+                },
+                "last_date": {
+                    "type": "string"
+                },
+                "symbol": {
+                    "type": "string"
+                }
+            }
+        },
+        "PriceGap": {
+            "type": "object",
+            "properties": {
+                "asset_type": {
+                    "type": "string"
+                },
+                "from": {
+                    "type": "string"
+                },
+                "symbol": {
+                    "type": "string"
+                },
+                "to": {
+                    "type": "string"
                 }
             }
         },
@@ -4494,6 +4776,13 @@ const docTemplate = `{
                 "duplicates": {
                     "type": "integer"
                 },
+                "issues": {
+                    "description": "Issues are positions the file lists differently from the lot ledger -\nset by a positions import of a single account.",
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/PositionIssue"
+                    }
+                },
                 "skipped": {
                     "type": "integer"
                 },
@@ -4580,6 +4869,54 @@ const docTemplate = `{
                 },
                 "updated_at": {
                     "type": "string"
+                }
+            }
+        },
+        "ValueHistory": {
+            "type": "object",
+            "properties": {
+                "excluded_accounts": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/ExcludedAccount"
+                    }
+                },
+                "interval": {
+                    "type": "string"
+                },
+                "missing_prices": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/PriceGap"
+                    }
+                },
+                "points": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/ValuePoint"
+                    }
+                }
+            }
+        },
+        "ValuePoint": {
+            "type": "object",
+            "properties": {
+                "cash": {
+                    "description": "Cash is the part held as balances rather than shares - cash, money\nmarket sweeps, savings (see Holding.ValuedByBalance).",
+                    "type": "number"
+                },
+                "date": {
+                    "type": "string"
+                },
+                "estimated": {
+                    "description": "Estimated is true when some position held on this date had no price\nnear it and was valued at an older one instead.",
+                    "type": "boolean"
+                },
+                "positions": {
+                    "type": "number"
+                },
+                "value": {
+                    "type": "number"
                 }
             }
         },
