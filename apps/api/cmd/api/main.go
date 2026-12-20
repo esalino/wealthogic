@@ -91,6 +91,8 @@ func main() {
 	r.GET("/accounts", accountHandler.GetAccounts)
 	r.POST("/accounts", accountHandler.CreateAccount)
 	r.PATCH("/accounts/:id", accountHandler.UpdateAccount)
+	r.GET("/accounts/:id/cash", accountHandler.GetAccountCash)
+	r.PUT("/accounts/:id/cash", accountHandler.SetAccountCash)
 	r.GET("/holdings", holdingHandler.GetHoldings)
 	r.POST("/holdings", holdingHandler.CreateHolding)
 	r.PATCH("/holdings/:id", holdingHandler.UpdateHolding)

@@ -35,6 +35,19 @@ definitions:
       updated_at:
         type: string
     type: object
+  AccountCashResponse:
+    properties:
+      date:
+        type: string
+      holding:
+        $ref: '#/definitions/Holding'
+      options:
+        items:
+          $ref: '#/definitions/Holding'
+        type: array
+      value:
+        type: number
+    type: object
   AccountPositionCheck:
     properties:
       account_id:
@@ -171,8 +184,6 @@ definitions:
         type: number
       description:
         type: string
-      dividend_income:
-        type: number
       issuer_jurisdiction:
         type: string
       last_price:
@@ -334,8 +345,9 @@ definitions:
         type: string
       transaction_id:
         description: |-
-          TransactionID is nil for a cash dividend or interest payment. It's reserved
-          for a reinvested dividend, which also opens a buy lot - not handled yet.
+          TransactionID is nil for a cash dividend or interest payment. A reinvested
+          one points at the purchase it made, which opens its own lot - so far only
+          from a NetBenefits import, where every dividend is paid in shares.
         type: string
       updated_at:
         type: string
@@ -770,6 +782,21 @@ definitions:
         type: string
       met:
         type: boolean
+    type: object
+  SetAccountCashRequest:
+    properties:
+      date:
+        description: Date the balance is as of (YYYY-MM-DD). Defaults to today.
+        type: string
+      holding_id:
+        description: |-
+          HoldingID is the holding the cash sits in. Omitted, the account's current
+          cash holding is kept, or the generic Cash holding used.
+        type: string
+      value:
+        type: number
+    required:
+    - value
     type: object
   StockSplit:
     properties:
@@ -1404,8 +1431,6 @@ definitions:
         type: number
       description:
         type: string
-      dividend_income:
-        type: number
       issuer_jurisdiction:
         type: string
       last_price:
@@ -1563,8 +1588,9 @@ definitions:
         type: string
       transaction_id:
         description: |-
-          A row links to exactly one of the domain records the import produced: a
-          Transaction (trades) or a Distribution (dividends/interest). Both are
+          A row links to the domain records the import produced: a Transaction
+          (trades), a Distribution (dividends/interest), or both for a reinvested
+          dividend, which is income and a purchase on one line of the file. Both are
           nullable so either kind can be absent; a transaction still has 0 or 1
           upload_transaction (the unique index treats NULLs as distinct, so many
           distribution rows can share a NULL transaction_id).
@@ -1730,6 +1756,81 @@ paths:
               type: string
             type: object
       summary: Create a new account
+      tags:
+      - accounts
+  /accounts/{id}/cash:
+    get:
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/AccountCashResponse'
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: An account's current cash, and the holdings it could sit in
+      tags:
+      - accounts
+    put:
+      consumes:
+      - application/json
+      description: Records the balance as of a date against the account's cash holding,
+        for brokers whose exports carry no running cash balance.
+      parameters:
+      - description: Account ID
+        in: path
+        name: id
+        required: true
+        type: string
+      - description: Cash balance
+        in: body
+        name: cash
+        required: true
+        schema:
+          $ref: '#/definitions/SetAccountCashRequest'
+      produces:
+      - application/json
+      responses:
+        "200":
+          description: OK
+          schema:
+            $ref: '#/definitions/AccountCashResponse'
+        "400":
+          description: Bad Request
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "404":
+          description: Not Found
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+        "500":
+          description: Internal Server Error
+          schema:
+            additionalProperties:
+              type: string
+            type: object
+      summary: Set an account's cash balance by hand
       tags:
       - accounts
   /admin/logs/latest:

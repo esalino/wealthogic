@@ -100,6 +100,118 @@
                 }
             }
         },
+        "/accounts/{id}/cash": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "accounts"
+                ],
+                "summary": "An account's current cash, and the holdings it could sit in",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Account ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/AccountCashResponse"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "description": "Records the balance as of a date against the account's cash holding, for brokers whose exports carry no running cash balance.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "accounts"
+                ],
+                "summary": "Set an account's cash balance by hand",
+                "parameters": [
+                    {
+                        "type": "string",
+                        "description": "Account ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    },
+                    {
+                        "description": "Cash balance",
+                        "name": "cash",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/SetAccountCashRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/AccountCashResponse"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    },
+                    "500": {
+                        "description": "Internal Server Error",
+                        "schema": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/admin/logs/latest": {
             "get": {
                 "produces": [
@@ -2836,6 +2948,26 @@
                 }
             }
         },
+        "AccountCashResponse": {
+            "type": "object",
+            "properties": {
+                "date": {
+                    "type": "string"
+                },
+                "holding": {
+                    "$ref": "#/definitions/Holding"
+                },
+                "options": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/Holding"
+                    }
+                },
+                "value": {
+                    "type": "number"
+                }
+            }
+        },
         "AccountPositionCheck": {
             "type": "object",
             "properties": {
@@ -3015,9 +3147,6 @@
                 },
                 "description": {
                     "type": "string"
-                },
-                "dividend_income": {
-                    "type": "number"
                 },
                 "issuer_jurisdiction": {
                     "type": "string"
@@ -3228,7 +3357,7 @@
                     "type": "string"
                 },
                 "transaction_id": {
-                    "description": "TransactionID is nil for a cash dividend or interest payment. It's reserved\nfor a reinvested dividend, which also opens a buy lot - not handled yet.",
+                    "description": "TransactionID is nil for a cash dividend or interest payment. A reinvested\none points at the purchase it made, which opens its own lot - so far only\nfrom a NetBenefits import, where every dividend is paid in shares.",
                     "type": "string"
                 },
                 "updated_at": {
@@ -3811,6 +3940,25 @@
                 },
                 "met": {
                     "type": "boolean"
+                }
+            }
+        },
+        "SetAccountCashRequest": {
+            "type": "object",
+            "required": [
+                "value"
+            ],
+            "properties": {
+                "date": {
+                    "description": "Date the balance is as of (YYYY-MM-DD). Defaults to today.",
+                    "type": "string"
+                },
+                "holding_id": {
+                    "description": "HoldingID is the holding the cash sits in. Omitted, the account's current\ncash holding is kept, or the generic Cash holding used.",
+                    "type": "string"
+                },
+                "value": {
+                    "type": "number"
                 }
             }
         },
@@ -4618,9 +4766,6 @@
                 "description": {
                     "type": "string"
                 },
-                "dividend_income": {
-                    "type": "number"
-                },
                 "issuer_jurisdiction": {
                     "type": "string"
                 },
@@ -4834,7 +4979,7 @@
                     "type": "string"
                 },
                 "transaction_id": {
-                    "description": "A row links to exactly one of the domain records the import produced: a\nTransaction (trades) or a Distribution (dividends/interest). Both are\nnullable so either kind can be absent; a transaction still has 0 or 1\nupload_transaction (the unique index treats NULLs as distinct, so many\ndistribution rows can share a NULL transaction_id).",
+                    "description": "A row links to the domain records the import produced: a Transaction\n(trades), a Distribution (dividends/interest), or both for a reinvested\ndividend, which is income and a purchase on one line of the file. Both are\nnullable so either kind can be absent; a transaction still has 0 or 1\nupload_transaction (the unique index treats NULLs as distinct, so many\ndistribution rows can share a NULL transaction_id).",
                     "type": "string"
                 },
                 "updated_at": {

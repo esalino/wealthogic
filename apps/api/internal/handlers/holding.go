@@ -160,6 +160,10 @@ func (h *holdingHandler) UpdateHolding(c *gin.Context) {
 	// from it needs re-evaluating against the rules.
 	priorTaxClass := holding.ResolveTaxClass()
 	priorIssuer := holding.ResolveIssuerJurisdiction()
+	// And how it's valued: account balances are stored at each holding's last
+	// price, so a new price or asset type has to reach every account holding it.
+	priorPrice := holding.LastPrice
+	priorAssetType := holding.AssetType
 
 	if req.AssetType != "" {
 		holding.AssetType = req.AssetType
@@ -195,6 +199,11 @@ func (h *holdingHandler) UpdateHolding(c *gin.Context) {
 	if err := h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Save(&holding).Error; err != nil {
 			return err
+		}
+		if holding.LastPrice != priorPrice || holding.AssetType != priorAssetType {
+			if err := portfolio.RecalcHoldingAccounts(tx, holding.ID); err != nil {
+				return err
+			}
 		}
 		if !taxChanged {
 			return nil

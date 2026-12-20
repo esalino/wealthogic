@@ -264,3 +264,110 @@ func RecalcAllAccountBalances(tx *gorm.DB) error {
 	}
 	return nil
 }
+
+// RecalcHoldingAccounts re-derives the balance of every account with a stake
+// in a holding - lots in it, or balance rows against it. Account balances are
+// stored, valued at each holding's last price, so anything that changes how a
+// holding is valued (its price, its asset type) leaves them stale until this
+// runs.
+func RecalcHoldingAccounts(tx *gorm.DB, holdingID uuid.UUID) error {
+	var ids []uuid.UUID
+	if err := tx.Raw(`
+		SELECT account_id FROM tax_lots WHERE holding_id = @id
+		UNION
+		SELECT account_id FROM holding_balances WHERE holding_id = @id`,
+		map[string]any{"id": holdingID}).Scan(&ids).Error; err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if err := RecalcAccountBalance(tx, id); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ErrNotBalanceHolding is returned when an account's cash is set to a holding
+// that is valued by shares, not by balance.
+var ErrNotBalanceHolding = errors.New("cash can only sit in a Cash, Money Market or Savings holding")
+
+// SetAccountCash records an account's cash balance as of a date, entered by
+// hand rather than imported - for a broker whose export carries no running
+// balance. It is one balance row like any import writes, so it's read the same
+// way: the account's cash from that date on, until a later row says otherwise.
+//
+// holdingID names the holding the cash sits in (a money-market sweep fund, a
+// broker's cash). Nil keeps the account's current cash holding, or falls back
+// to the generic Cash holding. Naming a different holding than the account's
+// current one moves the account's cash history to it, as an import that
+// learns the account's core fund does.
+func SetAccountCash(tx *gorm.DB, accountID uuid.UUID, holdingID *uuid.UUID, date time.Time, value float64) error {
+	var target uuid.UUID
+	if holdingID != nil {
+		var holding models.Holding
+		if err := tx.First(&holding, "id = ?", *holdingID).Error; err != nil {
+			return err
+		}
+		if !holding.ValuedByBalance() {
+			return ErrNotBalanceHolding
+		}
+		if err := SetCashHolding(tx, accountID, holding.ID); err != nil {
+			return err
+		}
+		target = holding.ID
+	} else {
+		id, err := AccountCashHolding(tx, accountID)
+		if err != nil {
+			return err
+		}
+		target = id
+	}
+
+	if err := RecordHoldingBalances(tx, []models.HoldingBalance{
+		{AccountID: accountID, HoldingID: target, Date: date, Value: value},
+	}); err != nil {
+		return err
+	}
+	if err := RecalcBalanceHolding(tx, target); err != nil {
+		return err
+	}
+	return RecalcAccountBalance(tx, accountID)
+}
+
+// AccountCash is an account's current cash: the holding it sits in and its
+// latest recorded balance. Holding is nil for an account with no cash
+// holding yet; Date is nil when the holding has no balance for the account.
+type AccountCash struct {
+	Holding *models.Holding `json:"holding"`
+	Value   float64         `json:"value"`
+	Date    *time.Time      `json:"date"`
+} // @name AccountCash
+
+// GetAccountCash reads an account's current cash.
+func GetAccountCash(tx *gorm.DB, accountID uuid.UUID) (*AccountCash, error) {
+	var account models.Account
+	if err := tx.Select("id", "cash_holding_id").First(&account, "id = ?", accountID).Error; err != nil {
+		return nil, err
+	}
+	cash := &AccountCash{}
+	if account.CashHoldingID == nil {
+		return cash, nil
+	}
+	var holding models.Holding
+	if err := tx.First(&holding, "id = ?", *account.CashHoldingID).Error; err != nil {
+		return nil, err
+	}
+	cash.Holding = &holding
+
+	var latest models.HoldingBalance
+	err := tx.Where("account_id = ? AND holding_id = ?", accountID, holding.ID).
+		Order("date DESC").First(&latest).Error
+	switch {
+	case err == nil:
+		cash.Value = latest.Value
+		cash.Date = &latest.Date
+	case !errors.Is(err, gorm.ErrRecordNotFound):
+		return nil, err
+	}
+	return cash, nil
+}

@@ -81,3 +81,51 @@ export async function createAccount(payload: CreateAccountPayload): Promise<Acco
 
   return res.json()
 }
+
+// A holding an account's cash can sit in: a Cash, Money Market or Savings
+// holding, valued by its balance rather than by shares.
+export interface CashHoldingOption {
+  id: string
+  symbol: string
+  description: string
+  asset_type: string
+}
+
+// An account's current cash: the holding it sits in, and its latest balance
+// with the date it was recorded. options lists every holding it could sit in.
+export interface AccountCash {
+  holding: CashHoldingOption | null
+  value: number
+  date: string | null
+  options: CashHoldingOption[]
+}
+
+export interface SetAccountCashPayload {
+  // Omit to keep the account's current cash holding (or the generic Cash one).
+  holding_id?: string
+  value: number
+  // YYYY-MM-DD; defaults to today.
+  date?: string
+}
+
+export async function getAccountCash(id: string): Promise<AccountCash> {
+  const res = await fetch(`${API_BASE}/accounts/${id}/cash`)
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.error ?? 'Failed to fetch account cash')
+  }
+  return res.json()
+}
+
+export async function setAccountCash(id: string, payload: SetAccountCashPayload): Promise<AccountCash> {
+  const res = await fetch(`${API_BASE}/accounts/${id}/cash`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  })
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    throw new Error(err.error ?? 'Failed to set account cash')
+  }
+  return res.json()
+}

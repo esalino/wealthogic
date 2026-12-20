@@ -8,7 +8,7 @@ import {
 } from '@tanstack/react-table'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useOutletContext } from 'react-router-dom'
-import { type Account, createAccount, getAccounts, updateAccount } from '../api/accounts'
+import { type Account, createAccount, getAccountCash, getAccounts, setAccountCash, updateAccount } from '../api/accounts'
 import { createUser, getUsers } from '../api/users'
 import { uploadFile } from '../api/uploads'
 import PositionIssues from '../components/PositionIssues'
@@ -355,7 +355,7 @@ function EditAccountModal({ account, onClose }: EditAccountModalProps) {
 
 // ── Row action menu ───────────────────────────────────────────────────────────
 
-function RowMenu({ onEdit, onUpload }: { onEdit: () => void; onUpload: () => void }) {
+function RowMenu({ onEdit, onUpload, onSetCash }: { onEdit: () => void; onUpload: () => void; onSetCash: () => void }) {
   const [open, setOpen] = useState(false)
   const [pos, setPos] = useState({ top: 0, right: 0 })
   const btnRef = useRef<HTMLButtonElement>(null)
@@ -402,7 +402,7 @@ function RowMenu({ onEdit, onUpload }: { onEdit: () => void; onUpload: () => voi
         <div
           ref={menuRef}
           style={{ top: pos.top, right: pos.right }}
-          className="fixed z-40 w-36 bg-surface-container-lowest rounded-lg shadow-card border border-outline-variant py-1"
+          className="fixed z-40 w-44 bg-surface-container-lowest rounded-lg shadow-card border border-outline-variant py-1"
         >
           <button
             onClick={() => { setOpen(false); onEdit() }}
@@ -418,9 +418,146 @@ function RowMenu({ onEdit, onUpload }: { onEdit: () => void; onUpload: () => voi
             <span className="material-symbols-outlined text-base">upload_file</span>
             Upload data
           </button>
+          <button
+            onClick={() => { setOpen(false); onSetCash() }}
+            className="w-full flex items-center gap-2 px-3 py-2 text-body-md text-on-surface hover:bg-surface-container-low transition-colors"
+          >
+            <span className="material-symbols-outlined text-base">payments</span>
+            Set cash balance
+          </button>
         </div>,
         document.body,
       )}
+    </div>
+  )
+}
+
+// ── Cash balance modal ────────────────────────────────────────────────────────
+
+// Today as YYYY-MM-DD in the user's own time zone, which is what a date input
+// shows - toISOString would give tomorrow's date on a US evening.
+function todayISO() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+const usd = (v: number) => v.toLocaleString('en-US', { style: 'currency', currency: 'USD' })
+
+// Sets an account's cash by hand, for a broker whose export carries no running
+// cash balance. The amount is recorded as of the date and stands until it's set
+// again or an import records a later balance.
+function CashBalanceModal({ account, onClose }: { account: Account | null; onClose: () => void }) {
+  const queryClient = useQueryClient()
+  // Null until the user picks one, meaning "the account's current cash holding".
+  const [holdingId, setHoldingId] = useState<string | null>(null)
+  const [value, setValue] = useState('')
+  const [date, setDate] = useState(todayISO)
+
+  const { data: cash, isLoading } = useQuery({
+    queryKey: ['account-cash', account?.id],
+    queryFn: () => getAccountCash(account!.id),
+    enabled: !!account,
+  })
+
+  const { mutate, isPending, error } = useMutation({
+    mutationFn: () => setAccountCash(account!.id, {
+      holding_id: selected || undefined,
+      value: parseFloat(value),
+      date,
+    }),
+    onSuccess: () => {
+      // The balance row moves the account's balance, the cash holding's total
+      // and the value history.
+      queryClient.invalidateQueries({ queryKey: ['accounts'] })
+      queryClient.invalidateQueries({ queryKey: ['account-cash'] })
+      queryClient.invalidateQueries({ queryKey: ['holdings'] })
+      queryClient.invalidateQueries({ queryKey: ['value-history'] })
+      onClose()
+    },
+  })
+
+  if (!account) return null
+
+  const options = cash?.options ?? []
+  const selected = holdingId ?? cash?.holding?.id ?? ''
+  // The generic Cash holding is created on first use, so offer it before it
+  // exists; once it does, it's one of the options.
+  const offerGeneric = !options.some((o) => o.symbol === '$CASH')
+  const amount = parseFloat(value)
+  const valid = value.trim() !== '' && !Number.isNaN(amount) && date !== ''
+
+  const inputCls = 'w-full px-3 py-2.5 bg-surface-container-low border border-outline-variant rounded-lg text-body-md text-on-surface focus:outline-none focus:ring-2 focus:ring-secondary/30 focus:border-secondary transition-colors'
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-4" onClick={onClose}>
+      <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
+      <div
+        className="relative bg-surface-container-lowest rounded-xl shadow-card w-full max-w-md p-6"
+        onClick={(e) => e.stopPropagation()}
+        style={{ animation: 'slideUp 0.25s ease-out' }}
+      >
+        <div className="flex items-start justify-between mb-6">
+          <div>
+            <h2 className="text-headline-sm text-on-surface">Set Cash Balance</h2>
+            <p className="text-label-sm text-on-surface-variant">{account.account_name}</p>
+          </div>
+          <button onClick={onClose} className="w-8 h-8 flex items-center justify-center rounded-lg text-on-surface-variant hover:bg-surface-container-high transition-colors">
+            <span className="material-symbols-outlined text-xl">close</span>
+          </button>
+        </div>
+
+        <div className="space-y-4">
+          <p className="text-body-md text-on-surface-variant">
+            {isLoading ? 'Loading…'
+              : cash?.holding && cash.date
+                ? <>Currently {usd(cash.value)} in {cash.holding.symbol}, as of {cash.date.slice(0, 10)}.</>
+                : 'No cash recorded for this account yet.'}
+          </p>
+
+          <div>
+            <label className="block text-label-sm font-semibold text-on-surface mb-1.5">Held in</label>
+            <select value={selected} onChange={(e) => setHoldingId(e.target.value)} className={inputCls}>
+              {offerGeneric && <option value="">Cash (no fund)</option>}
+              {options.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.symbol}{o.description && o.description !== o.symbol ? ` – ${o.description}` : ''} ({o.asset_type})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="grid grid-cols-2 gap-4">
+            <div>
+              <label className="block text-label-sm font-semibold text-on-surface mb-1.5">Amount</label>
+              <input type="number" step="0.01" value={value} onChange={(e) => setValue(e.target.value)} placeholder="0.00" className={inputCls} />
+            </div>
+            <div>
+              <label className="block text-label-sm font-semibold text-on-surface mb-1.5">As of</label>
+              <input type="date" value={date} max={todayISO()} onChange={(e) => setDate(e.target.value)} className={inputCls} />
+            </div>
+          </div>
+
+          <p className="text-body-sm text-on-surface-variant">
+            The account&apos;s cash stays at this amount from that date until you set it again or an import records a newer balance.
+            Choosing a different holding moves the account&apos;s earlier cash history to it.
+          </p>
+
+          {error && <p className="text-body-sm text-error">{(error as Error).message}</p>}
+        </div>
+
+        <div className="flex gap-3 mt-6">
+          <button onClick={onClose} disabled={isPending} className="flex-1 px-4 py-2.5 border border-outline-variant rounded-lg text-body-md text-on-surface hover:bg-surface-container-high transition-colors disabled:opacity-50">
+            Cancel
+          </button>
+          <button
+            onClick={() => mutate()}
+            disabled={isPending || !valid}
+            className="flex-1 px-4 py-2.5 bg-primary text-on-primary rounded-lg text-body-md font-semibold hover:opacity-90 transition-opacity disabled:opacity-50"
+          >
+            {isPending ? 'Saving…' : 'Save'}
+          </button>
+        </div>
+      </div>
     </div>
   )
 }
@@ -578,6 +715,7 @@ export default function Accounts() {
   const { addAccountOpen, setAddAccountOpen } = useOutletContext<OutletCtx>()
   const [editingAccount, setEditingAccount] = useState<Account | null>(null)
   const [uploadAccount, setUploadAccount] = useState<Account | null>(null)
+  const [cashAccount, setCashAccount] = useState<Account | null>(null)
   const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 20 })
 
   const { data, isLoading, isError } = useQuery({
@@ -627,6 +765,7 @@ export default function Accounts() {
         <RowMenu
           onEdit={() => setEditingAccount(info.row.original)}
           onUpload={() => setUploadAccount(info.row.original)}
+          onSetCash={() => setCashAccount(info.row.original)}
         />
       ),
     }),
@@ -763,6 +902,7 @@ export default function Accounts() {
       <AddAccountModal isOpen={addAccountOpen} onClose={() => setAddAccountOpen(false)} />
       <EditAccountModal account={editingAccount} onClose={() => setEditingAccount(null)} />
       <UploadAccountModal key={uploadAccount?.id} account={uploadAccount} onClose={() => setUploadAccount(null)} />
+      <CashBalanceModal key={cashAccount?.id} account={cashAccount} onClose={() => setCashAccount(null)} />
 
       <style>{`
         @keyframes slideUp {
