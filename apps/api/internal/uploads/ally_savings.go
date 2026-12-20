@@ -69,6 +69,10 @@ func parseAllyFile(r io.Reader) ([]allyRow, int, error) {
 			return nil, 0, fmt.Errorf("failed to parse csv: %w", err)
 		}
 		if cols == nil {
+			if matchesHeader(record, allyInvestHeaderMarkers) {
+				return nil, 0, errors.New("this is an Ally Invest (brokerage) export, not an Ally Bank one - " +
+					"upload it with Ally Invest as the institution")
+			}
 			if !matchesHeader(record, allyHeaderMarkers) {
 				skipped++
 				continue

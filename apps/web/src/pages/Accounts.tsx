@@ -435,7 +435,9 @@ const FILE_TYPES = [
 // ever account activity.
 const INSTITUTIONS = [
   { value: 'fidelity', label: 'Fidelity', fileTypes: ['holdings', 'transactions'] },
+  { value: 'netbenefits', label: 'Fidelity NetBenefits (401k)', fileTypes: ['holdings', 'transactions'] },
   { value: 'ally', label: 'Ally Bank', fileTypes: ['transactions'] },
+  { value: 'ally-invest', label: 'Ally Invest (Brokerage)', fileTypes: ['transactions'] },
 ]
 
 function UploadAccountModal({ account, onClose }: { account: Account | null; onClose: () => void }) {

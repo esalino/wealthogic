@@ -68,7 +68,15 @@ func assetTypeFor(description string) string {
 
 // fidelityHoldingsHandler parses a Fidelity portfolio positions CSV and
 // upserts one Holding per symbol.
-type fidelityHoldingsHandler struct{}
+//
+// NetBenefits (Fidelity's workplace-plan site) exports positions in the same
+// layout, so the same handler reads them with netBenefits set. A plan holds
+// only funds, so every position is a mutual fund tracked by its shares; and a
+// fund the NetBenefits transactions import already created under its name
+// takes the ticker this file gives it.
+type fidelityHoldingsHandler struct {
+	netBenefits bool
+}
 
 func (h *fidelityHoldingsHandler) Process(db *gorm.DB, file io.Reader, opts Options) (*Result, error) {
 	reader := csv.NewReader(file)
@@ -149,6 +157,9 @@ func (h *fidelityHoldingsHandler) Process(db *gorm.DB, file io.Reader, opts Opti
 		}
 
 		assetType := assetTypeFor(description)
+		if h.netBenefits {
+			assetType = models.AssetTypeMutualFund
+		}
 		lastPrice := parseDollar(record[fidColLastPrice])
 
 		// Treasuries are quoted per $100 of face value while quantity is the
@@ -181,6 +192,13 @@ func (h *fidelityHoldingsHandler) Process(db *gorm.DB, file io.Reader, opts Opti
 
 		var holding models.Holding
 		err = db.Where("symbol = ?", symbol).First(&holding).Error
+		if h.netBenefits && errors.Is(err, gorm.ErrRecordNotFound) {
+			if adopted, ok, adoptErr := adoptPlanFund(db, symbol, description); adoptErr != nil {
+				return nil, adoptErr
+			} else if ok {
+				holding, err = *adopted, nil
+			}
+		}
 		switch {
 		case errors.Is(err, gorm.ErrRecordNotFound):
 			holding = models.Holding{

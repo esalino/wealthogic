@@ -32,8 +32,9 @@ type UploadTransaction struct {
 
 	RealizedGains float64 `json:"realized_gains"`
 
-	// A row links to exactly one of the domain records the import produced: a
-	// Transaction (trades) or a Distribution (dividends/interest). Both are
+	// A row links to the domain records the import produced: a Transaction
+	// (trades), a Distribution (dividends/interest), or both for a reinvested
+	// dividend, which is income and a purchase on one line of the file. Both are
 	// nullable so either kind can be absent; a transaction still has 0 or 1
 	// upload_transaction (the unique index treats NULLs as distinct, so many
 	// distribution rows can share a NULL transaction_id).

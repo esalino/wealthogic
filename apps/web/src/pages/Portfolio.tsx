@@ -798,7 +798,6 @@ function fieldsToPayload(f: HoldingFields): CreateHoldingPayload {
     symbol: f.symbol.trim(),
     description: f.description.trim(),
     ...position,
-    dividend_income: parseFloat(f.dividendIncome) || 0,
     // 'auto' clears the override back to the asset-type default. An issuer is
     // only meaningful for the bond classes, so it's dropped otherwise rather
     // than left behind by a class change.
@@ -928,12 +927,14 @@ function HoldingFormFields({
           </label>
           <div className="relative">
             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-body-md text-on-surface-variant">$</span>
+            {/* Totalled from the holding's recorded distributions, so it's shown, not entered. */}
             <input
               type="number"
               value={fields.dividendIncome}
-              onChange={(e) => set('dividendIncome', e.target.value)}
+              readOnly
               placeholder="0.00"
-              className={`${modalNumInputCls} pl-7`}
+              title="Totalled from recorded dividends and interest"
+              className={`${modalNumInputCls} pl-7 opacity-70 cursor-not-allowed`}
             />
           </div>
         </div>

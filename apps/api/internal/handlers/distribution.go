@@ -174,7 +174,10 @@ var errUnknownCategory = errors.New("category must be dividend or interest")
 // save persists a distribution and rebuilds the realized event derived from it,
 // in one transaction. The ledger below a source record is always derived, so
 // every write goes through the same replay rather than patching it in place.
-func (h *distributionHandler) save(d *models.Distribution) error {
+//
+// priorHolding is the holding the payment was recorded against before an
+// edit, which loses it from its income total if the edit moved it elsewhere.
+func (h *distributionHandler) save(d *models.Distribution, priorHolding *uuid.UUID) error {
 	return h.db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.Save(d).Error; err != nil {
 			return err
@@ -183,7 +186,13 @@ func (h *distributionHandler) save(d *models.Distribution) error {
 		if err != nil {
 			return err
 		}
-		return portfolio.RealizeDistribution(tx, d, applier)
+		if err := portfolio.RealizeDistribution(tx, d, applier); err != nil {
+			return err
+		}
+		if priorHolding != nil && (d.HoldingID == nil || *d.HoldingID != *priorHolding) {
+			return portfolio.RecalcHoldingIncome(tx, *priorHolding)
+		}
+		return nil
 	})
 }
 
@@ -210,7 +219,7 @@ func (h *distributionHandler) CreateDistribution(c *gin.Context) {
 		return
 	}
 
-	if err := h.save(&dist); err != nil {
+	if err := h.save(&dist, nil); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create distribution"})
 		return
 	}
@@ -247,12 +256,13 @@ func (h *distributionHandler) UpdateDistribution(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
+	priorHolding := dist.HoldingID
 	if err := req.bind(&dist); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
 
-	if err := h.save(&dist); err != nil {
+	if err := h.save(&dist, priorHolding); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to update distribution"})
 		return
 	}
@@ -289,7 +299,13 @@ func (h *distributionHandler) DeleteDistribution(c *gin.Context) {
 		if err := portfolio.DeleteDistributionEvents(tx, dist.ID); err != nil {
 			return err
 		}
-		return tx.Delete(&dist).Error
+		if err := tx.Delete(&dist).Error; err != nil {
+			return err
+		}
+		if dist.HoldingID != nil {
+			return portfolio.RecalcHoldingIncome(tx, *dist.HoldingID)
+		}
+		return nil
 	}); err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to delete distribution"})
 		return

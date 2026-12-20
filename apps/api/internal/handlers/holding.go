@@ -53,7 +53,6 @@ type createHoldingRequest struct {
 	CurrentValue     float64 `json:"current_value"`
 	AverageCostBasis float64 `json:"average_cost_basis"`
 	CostBasisTotal   float64 `json:"cost_basis_total"`
-	DividendIncome   float64 `json:"dividend_income"`
 
 	// TaxClassOverride and IssuerJurisdiction describe the asset's tax
 	// attributes; nil means "derive from the asset type". They replace the old
@@ -95,7 +94,6 @@ func (h *holdingHandler) CreateHolding(c *gin.Context) {
 		CurrentValue:     req.CurrentValue,
 		AverageCostBasis: req.AverageCostBasis,
 		CostBasisTotal:   req.CostBasisTotal,
-		DividendIncome:   req.DividendIncome,
 
 		TaxClassOverride:   req.TaxClassOverride,
 		IssuerJurisdiction: req.IssuerJurisdiction,
@@ -125,7 +123,6 @@ type updateHoldingRequest struct {
 	CurrentValue     float64 `json:"current_value"`
 	AverageCostBasis float64 `json:"average_cost_basis"`
 	CostBasisTotal   float64 `json:"cost_basis_total"`
-	DividendIncome   float64 `json:"dividend_income"`
 
 	TaxClassOverride   *string `json:"tax_class_override"`
 	IssuerJurisdiction *string `json:"issuer_jurisdiction"`
@@ -181,7 +178,6 @@ func (h *holdingHandler) UpdateHolding(c *gin.Context) {
 	holding.CurrentValue = req.CurrentValue
 	holding.AverageCostBasis = req.AverageCostBasis
 	holding.CostBasisTotal = req.CostBasisTotal
-	holding.DividendIncome = req.DividendIncome
 	// Authoritative: nil clears the override back to the asset-type default.
 	holding.TaxClassOverride = req.TaxClassOverride
 	holding.IssuerJurisdiction = req.IssuerJurisdiction

@@ -36,8 +36,9 @@ type Distribution struct {
 	PaymentDate time.Time `gorm:"type:date" json:"payment_date"`
 	Amount      float64   `json:"amount"`
 
-	// TransactionID is nil for a cash dividend or interest payment. It's reserved
-	// for a reinvested dividend, which also opens a buy lot - not handled yet.
+	// TransactionID is nil for a cash dividend or interest payment. A reinvested
+	// one points at the purchase it made, which opens its own lot - so far only
+	// from a NetBenefits import, where every dividend is paid in shares.
 	TransactionID *uuid.UUID `gorm:"type:uuid;index" json:"transaction_id"`
 } // @name Distribution
 

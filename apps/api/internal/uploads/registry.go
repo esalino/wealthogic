@@ -53,6 +53,9 @@ func NewRegistry() *Registry {
 	r.register(FileTypeHoldings, "fidelity", &fidelityHoldingsHandler{})
 	r.register(FileTypeTransactions, "fidelity", &fidelityTransactionsHandler{})
 	r.register(FileTypeTransactions, "ally", &allySavingsHandler{})
+	r.register(FileTypeTransactions, "ally-invest", &allyInvestTransactionsHandler{})
+	r.register(FileTypeHoldings, "netbenefits", &fidelityHoldingsHandler{netBenefits: true})
+	r.register(FileTypeTransactions, "netbenefits", &netBenefitsTransactionsHandler{})
 	return r
 }
 

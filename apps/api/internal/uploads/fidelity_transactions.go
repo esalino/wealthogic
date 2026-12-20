@@ -112,8 +112,22 @@ const (
 	actionBuy      = "Buy"
 	actionSell     = "Sell"
 	actionDividend = "Dividend"
+	actionInterest = "Interest"
 	actionExpired  = "Expired"
 )
+
+// incomeCategory says whether a mapped action is income, and if so which
+// distribution category it's recorded under. Income goes to the distribution
+// ledger, not transactions.
+func incomeCategory(action string) (string, bool) {
+	switch action {
+	case actionDividend:
+		return models.IncomeTypeDividend, true
+	case actionInterest:
+		return models.IncomeTypeInterest, true
+	}
+	return "", false
+}
 
 // Lot effects and directions, mirroring models.Transaction.
 const (
@@ -191,11 +205,12 @@ func mapAction(rawAction string, quantity *float64) (action, effect, direction s
 }
 
 // isLotForming reports whether an asset type is tracked as tax lots. Stocks,
-// ETFs, treasuries, and options are - they all realize capital gains when
-// disposed of. Cash isn't.
+// ETFs, mutual funds, treasuries, and options are - they all realize capital
+// gains when disposed of. Cash isn't.
 func isLotForming(assetType *string) bool {
 	return assetType != nil &&
 		(*assetType == defaultAssetType || *assetType == etfAssetType ||
+			*assetType == models.AssetTypeMutualFund ||
 			*assetType == treasuryAssetType || *assetType == optionAssetType)
 }
 
@@ -254,6 +269,10 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 		}
 
 		if !sawHeader {
+			if matchesHeader(record, netBenefitsHeaderMarkers) {
+				return nil, errors.New("this is a NetBenefits (workplace plan) history, not a brokerage one - " +
+					"upload it with Fidelity NetBenefits as the institution")
+			}
 			if !matchesHeader(record, transactionsHeaderMarkers) {
 				result.Skipped++
 				continue
@@ -354,6 +373,20 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 		return nil, wrongFileError("transactions")
 	}
 
+	return importTradeRows(db, opts, rows, minDate, maxDate, dailyCash, result)
+}
+
+// importTradeRows writes a brokerage history's parsed rows: income to the
+// distribution ledger, everything else to transactions, with opening and
+// closing trades replayed into tax lots. It is shared by every brokerage import
+// that reads a file into parsedRows - whatever the broker's columns, the row a
+// file produces means the same thing.
+//
+// rows are in the file's order, newest first; minDate and maxDate are the
+// range they cover (zero if the file had none). dailyCash is each day's closing
+// cash, for brokers whose export carries a running balance, and may be empty.
+func importTradeRows(db *gorm.DB, opts Options, rows []parsedRow, minDate, maxDate time.Time,
+	dailyCash map[time.Time]float64, result *Result) (*Result, error) {
 	// Date range covered by the file (nil if nothing parsed).
 	var startDate, endDate *time.Time
 	if !minDate.IsZero() {
@@ -398,8 +431,9 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 
 			// Already imported, from an earlier file covering the same dates.
 			var sig signature
-			if txn.Action == actionDividend {
-				sig = distSignature(txn.Date, "dividend", txn.Symbol, txn.Amount)
+			category, income := incomeCategory(txn.Action)
+			if income {
+				sig = distSignature(txn.Date, category, txn.Symbol, txn.Amount)
 			} else {
 				sig = txnSignature(txn.Date, txn.Action, txn.Effect, txn.Direction, txn.Symbol, txn.Quantity, txn.Amount)
 			}
@@ -413,9 +447,9 @@ func (h *fidelityTransactionsHandler) Process(db *gorm.DB, file io.Reader, opts 
 			// lot math entirely. Symbol/asset type may be unset (e.g. a dividend
 			// row where the source left the symbol column blank); the row is
 			// still income, so it belongs here regardless.
-			if txn.Action == actionDividend {
+			if income {
 				dist := models.Distribution{
-					Category:    "dividend",
+					Category:    category,
 					AccountID:   opts.AccountID,
 					Symbol:      txn.Symbol,
 					AssetType:   txn.AssetType,

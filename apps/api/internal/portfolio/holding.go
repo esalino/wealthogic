@@ -105,8 +105,8 @@ func reprice(holding *models.Holding) {
 
 // RecalcHolding recomputes a holding's aggregates and saves them: position
 // (quantity, cost basis, current value, unrealized gain) from its open tax
-// lots, and realized gain from the realized-event ledger. Dividend income isn't
-// derived here yet.
+// lots, realized gain from the realized-event ledger, and dividend income from
+// the distributions paid on it.
 func RecalcHolding(tx *gorm.DB, holding *models.Holding) error {
 	// Open lots are the whole position. The transaction ledger is the only place
 	// a position is derived from, so a holding with no lots is genuinely empty
@@ -179,6 +179,14 @@ func RecalcHolding(tx *gorm.DB, holding *models.Holding) error {
 		}
 	}
 	holding.Status = DeriveStatus(quantity, closings)
+
+	// Save writes every column, so the income has to be current too or a
+	// stale in-memory figure would overwrite the derived one.
+	income, err := holdingIncome(tx, holding.ID)
+	if err != nil {
+		return err
+	}
+	holding.DividendIncome = income
 
 	if err := tx.Save(holding).Error; err != nil {
 		return err

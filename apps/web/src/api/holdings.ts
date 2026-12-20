@@ -130,7 +130,6 @@ export interface CreateHoldingPayload {
   current_value: number
   average_cost_basis: number
   cost_basis_total: number
-  dividend_income: number
   tax_class_override?: string | null
   issuer_jurisdiction?: string | null
 }

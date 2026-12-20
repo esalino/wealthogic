@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/eriksalino/wealthogic/api/internal/models"
+	"github.com/eriksalino/wealthogic/api/internal/portfolio"
 	"github.com/eriksalino/wealthogic/api/internal/tax"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
@@ -46,6 +47,12 @@ func Connect() (*gorm.DB, error) {
 	// The shipped jurisdictions and rules must exist before any event can be
 	// evaluated.
 	if err := tax.Seed(db); err != nil {
+		return nil, err
+	}
+
+	// Dividend income is derived from distributions; bring any total recorded
+	// before it was (or typed in by hand) in line.
+	if err := portfolio.RecalcAllHoldingIncome(db); err != nil {
 		return nil, err
 	}
 

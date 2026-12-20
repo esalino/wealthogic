@@ -15,6 +15,16 @@ import (
 // distribution replays this rather than trying to patch the ledger in place.
 // Safe to call for a soft-deleted distribution - it clears the events and stops.
 func RealizeDistribution(tx *gorm.DB, dist *models.Distribution, applier *tax.Applier) error {
+	if err := realizeDistribution(tx, dist, applier); err != nil {
+		return err
+	}
+	if dist.HoldingID != nil {
+		return RecalcHoldingIncome(tx, *dist.HoldingID)
+	}
+	return nil
+}
+
+func realizeDistribution(tx *gorm.DB, dist *models.Distribution, applier *tax.Applier) error {
 	// Clear first: treatments cascade from the events, and a replay must not
 	// leave the previous version's rows behind.
 	if err := DeleteDistributionEvents(tx, dist.ID); err != nil {
@@ -71,6 +81,35 @@ func RealizeDistribution(tx *gorm.DB, dist *models.Distribution, applier *tax.Ap
 		return err
 	}
 	return applier.Apply(&ev, holding)
+}
+
+// incomeSQL totals the income a holding has paid, across every account: the
+// holding is shared, as its position is.
+const incomeSQL = `SELECT COALESCE(SUM(amount), 0) FROM distributions
+	WHERE holding_id = holdings.id AND deleted_at IS NULL`
+
+// RecalcHoldingIncome sets a holding's dividend income to the sum of the
+// distributions recorded against it - dividends, and interest for a cash or
+// savings holding. It's derived like the position is: every write to a
+// distribution ends here, so the total can't drift from the payments behind it.
+func RecalcHoldingIncome(tx *gorm.DB, holdingID uuid.UUID) error {
+	return tx.Exec(`UPDATE holdings SET dividend_income = (`+incomeSQL+`) WHERE id = ?`, holdingID).Error
+}
+
+// RecalcAllHoldingIncome brings every holding's dividend income in line with
+// its distributions. Run at startup, so totals recorded before income was
+// derived - or written by hand back when it was an input - are corrected.
+func RecalcAllHoldingIncome(tx *gorm.DB) error {
+	return tx.Exec(`UPDATE holdings SET dividend_income = (` + incomeSQL + `)
+		WHERE dividend_income IS DISTINCT FROM (` + incomeSQL + `)`).Error
+}
+
+// holdingIncome reads the total RecalcHoldingIncome would store.
+func holdingIncome(tx *gorm.DB, holdingID uuid.UUID) (float64, error) {
+	var total float64
+	err := tx.Raw(`SELECT COALESCE(SUM(amount), 0) FROM distributions
+		WHERE holding_id = ? AND deleted_at IS NULL`, holdingID).Scan(&total).Error
+	return total, err
 }
 
 // DeleteDistributionEvents removes the realized events derived from one income
